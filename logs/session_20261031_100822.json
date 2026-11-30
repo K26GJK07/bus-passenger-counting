@@ -1,0 +1,26 @@
+{
+  "session": "20261031_100822",
+  "started_at": "2026-10-31 10:08:23.849",
+  "hostname": "master",
+  "model": "yolov11n",
+  "conf_threshold": 0.25,
+  "resolution": [
+    1280,
+    720
+  ],
+  "flip_horizontal": false,
+  "flip_vertical": true,
+  "door_side": "left",
+  "door_ratio": 0.4,
+  "exit_area_ratio": 0.08,
+  "tracker_fps": 20,
+  "track_buffer_sec": 1.5,
+  "entry_confirm_sec": 0.4,
+  "exit_confirm_area_sec": 0.4,
+  "exit_confirm_mid_sec": 1.5,
+  "stable_frames": 3,
+  "match_delay_sec": 0.3,
+  "reid_match_thresh": 0.75,
+  "gallery_ttl_sec": 30.0,
+  "event_log": "events_20261031_100822.csv"
+}

@@ -8,3 +8,7 @@ __pycache__/
 # Video files
 *.mov
 *.mp4
+
+# Data
+recordings/
+entry_photos/

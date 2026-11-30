@@ -128,10 +128,10 @@ TARGET_RESOLUTION = (1280, 720)
 #TARGET_RESOLUTION = (1920, 1080)
 
 #境界線
-ZONE_BOUNDARY = 0.60
+ZONE_BOUNDARY = 0.40
 
 # カメラの向き（取り付け状態に合わせて変更）
-FLIP_HORIZONTAL = True
+FLIP_HORIZONTAL = False
 FLIP_VERTICAL   = True
 
 # ============================================================
@@ -629,9 +629,9 @@ def process_frame(frame):
     calculate_fps()
 
     # ゾーン定義
-    boundary_x    = int(w * ZONE_BOUNDARY)  # 境界線X座標
-    inside_zone   = (0, boundary_x)         # 左側：door
-    door_zone     = (boundary_x, w)         # 右側：inside
+    boundary_x    = w - int(w * ZONE_BOUNDARY)  # 境界線X座標
+    door_zone     = (0, boundary_x)         # 左側：door
+    inside_zone   = (boundary_x, w)         # 右側：inside
 
     # ── [計測] フレーム全体の開始 ───────────────────────────
     t_frame_start = time.perf_counter()
@@ -733,7 +733,7 @@ def process_frame(frame):
                 }
 
         # ゾーン判定
-        if cx < boundary_x:
+        if cx >= boundary_x:
             current_zone = "inside"
         else:
             current_zone = "door"
@@ -789,11 +789,11 @@ def process_frame(frame):
     # ── ゾーン描画 ──────────────────────────────────────────
     cv2.line(frame, (boundary_x, 0), (boundary_x, h), (0, 255, 255), 2)
     # Door：境界線の左側に大きく表示
-    cv2.putText(frame, "Inside", (30, 70),
-                cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 255), 5)
+    cv2.putText(frame, "Inside", (10, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2)
     # Inside：境界線の右側に大きく表示
-    cv2.putText(frame, "door", (boundary_x + 30, 70),
-                cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 0, 0), 5)
+    cv2.putText(frame, "Door", (boundary_x + 10, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
 
     # Re-ID 状態・FPS 表示
     reid_status = "ON" if (ENABLE_REID and tracker.with_reid) else "OFF"
