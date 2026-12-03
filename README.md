@@ -31,6 +31,7 @@ Hailo とカメラを取り付けてから起動する。
 ### 2. GitHub に SSH 鍵を登録して clone
 
 ```bash
+sudo apt update && sudo apt install -y git   # OS によっては git が入っていない
 ssh-keygen -t ed25519
 cat ~/.ssh/id_ed25519.pub   # これを GitHub の Settings → SSH and GPG keys に登録
 git clone git@github.com:K26GJK07/bus-passenger-counting.git ~/bus-passenger-counting

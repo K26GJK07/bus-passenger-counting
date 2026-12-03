@@ -28,8 +28,20 @@ check() {
 
     if systemctl is-active --quiet hailort.service; then ok "hailort.service 起動中"; else ng "hailort.service が動いていない"; fi
 
-    fw=$(hailortcli fw-control identify 2>/dev/null | awk -F': ' '/Firmware Version/{print $2}' | awk '{print $1}')
+    ident=$(hailortcli fw-control identify 2>/dev/null | tr -d '\0' || true)
+    fw=$(echo "$ident" | awk -F': ' '/Firmware Version/{print $2}' | awk '{print $1}')
     if [ "$fw" = "$HAILO_VERSION" ]; then ok "Hailo ファームウェア $fw"; else ng "Hailo ファームウェアが ${fw:-不明}（期待値 $HAILO_VERSION）"; fi
+
+    # チップの種類（HAILO8 = 26 TOPS / HAILO8L = 13 TOPS）と、モデルのコンパイル先が合っているか
+    arch=$(echo "$ident" | awk -F': ' '/Device Architecture/{print $2}' | tr -d ' ')
+    hef_arch=$(hailortcli parse-hef "$PROJECT_DIR/models/yolov11n.hef" 2>/dev/null | awk -F': ' '/compiled for/{print $2}' | tr -d ' ')
+    if [ -z "$arch" ]; then
+        ng "Hailo チップの種類が取得できない"
+    elif [ "$arch" = "$hef_arch" ] || [ "$hef_arch" = "HAILO8L" ]; then
+        ok "Hailo チップ $arch（モデルは $hef_arch 向け）"
+    else
+        ng "Hailo チップは $arch ですが、models/ のモデルは $hef_arch 向けです（$arch 用のモデルが必要）"
+    fi
 
     cams=$(rpicam-hello --list-cameras 2>/dev/null || true)
     cam=$(echo "$cams" | awk '/^[0-9] :/{print $3; exit}')
