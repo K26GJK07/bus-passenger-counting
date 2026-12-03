@@ -9,6 +9,5 @@ __pycache__/
 *.mov
 *.mp4
 
-# Data
-recordings/
-entry_photos/
+# 実行時の出力（ログ・録画・写真）は git 管理外
+data/

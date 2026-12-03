@@ -19,9 +19,9 @@ from flask import Flask, Response
 # ============================================================
 # 0. 起動オプション（再生モード・設定の上書き）
 # ============================================================
-#   ライブ        : python3 counter_test.py
-#   再生          : python3 counter_test.py --replay recordings/rec_20261031_120000_*.mp4
-#   設定を変えて再生: python3 counter_test.py --replay ... --set REID_MATCH_THRESH=0.8 --set DOOR_RATIO=0.35
+#   ライブ        : python3 counter_record.py
+#   再生          : python3 counter_record.py --replay data/recordings/rec_20261031_120000_*.mp4
+#   設定を変えて再生: python3 counter_record.py --replay ... --set REID_MATCH_THRESH=0.8 --set DOOR_RATIO=0.35
 def get_run_args():
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--replay", nargs="+", metavar="MP4", default=None)
@@ -47,9 +47,13 @@ if not hasattr(collections, 'Mapping'):
 # ============================================================
 # 2. BoT-SORT パス設定とインポート
 # ============================================================
-BOT_SORT_PATH = "/home/yaslab/bus-passenger-counting/BoT-SORT"
+# パスはすべてこのファイルの場所（プロジェクトフォルダ）を基準にする
+PROJECT_DIR   = os.path.dirname(os.path.abspath(__file__))
+MODEL_DIR     = os.path.join(PROJECT_DIR, "models")
+DATA_DIR      = os.path.join(PROJECT_DIR, "data")
+BOT_SORT_PATH = os.path.join(PROJECT_DIR, "BoT-SORT")
 sys.path.insert(0, BOT_SORT_PATH)
-sys.path.insert(0, "/home/yaslab/bus-passenger-counting")   # hailo_reid.py の場所
+sys.path.insert(0, PROJECT_DIR)   # hailo_reid.py の場所
 os.chdir(BOT_SORT_PATH)
 
 from tracker.bot_sort import BoTSORT
@@ -137,10 +141,9 @@ class HailoYOLODetector:
 # ============================================================
 # 4. 基本設定
 # ============================================================
-#YOLO_HEF_PATH     = "/home/yaslab/models/yolov11s.hef"
-YOLO_HEF_PATH     = "/home/yaslab/models/yolov11n.hef"
-#YOLO_HEF_PATH     = "/home/yaslab/models/yolov11m.hef"
-REID_HEF_PATH     = "/home/yaslab/models/repvgg_a0_person_reid_2048.hef"
+#YOLO_HEF_PATH     = os.path.join(MODEL_DIR, "yolov11s.hef")
+YOLO_HEF_PATH     = os.path.join(MODEL_DIR, "yolov11n.hef")
+REID_HEF_PATH     = os.path.join(MODEL_DIR, "repvgg_a0_person_reid_2048.hef")
 MODEL_NAME        = os.path.splitext(os.path.basename(YOLO_HEF_PATH))[0]   # 表示・ログ用
 CONF_THRESHOLD    = 0.25   # 低スコア検出も BoT-SORT の2段目の照合に使うため 0.5 → 0.25
 #TARGET_RESOLUTION = (640, 480)
@@ -178,7 +181,7 @@ GALLERY_TTL_SEC       = 30.0   # 降車した人の特徴量を記憶する時�
 # ============================================================
 # 5.6 イベントログ設定
 # ============================================================
-LOG_DIR      = "/home/yaslab/bus-passenger-counting/logs/"
+LOG_DIR      = os.path.join(DATA_DIR, "logs")
 SESSION_TAG  = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 EVENT_LOG    = os.path.join(LOG_DIR, f"events_{SESSION_TAG}.csv")
 SESSION_LOG  = os.path.join(LOG_DIR, f"session_{SESSION_TAG}.json")
@@ -187,7 +190,7 @@ SESSION_LOG  = os.path.join(LOG_DIR, f"session_{SESSION_TAG}.json")
 # 6. 入退室カウンター設定
 # ============================================================
 ENABLE_PHOTO_CAPTURE = True
-PHOTO_SAVE_DIR       = "/home/yaslab/bus-passenger-counting/entry_photos/"
+PHOTO_SAVE_DIR       = os.path.join(DATA_DIR, "entry_photos")
 PHOTO_QUALITY        = 95
 SHOW_PHOTO_COUNT     = False   # ブラウザに写真枚数を表示するか（True で表示）
 
@@ -197,7 +200,7 @@ SHOW_PHOTO_COUNT     = False   # ブラウザに写真枚数を表示するか�
 # 描画前の映像（反転済み）を保存し、フレームごとの時刻を CSV に残す。
 # 動画の FPS は TRACKER_FPS を書き込むが、正確な時刻は CSV の timestamp を使うこと。
 ENABLE_RECORDING   = True
-RECORD_DIR         = "/home/yaslab/bus-passenger-counting/recordings/"
+RECORD_DIR         = os.path.join(DATA_DIR, "recordings")
 RECORD_SEGMENT_SEC = 300    # 1ファイルの長さ（秒）。電源が落ちたとき失うのは書き込み中の1ファイルだけ
 RECORD_MIN_FREE_GB = 2.0    # 空き容量がこれを下回ったら録画を止める（ログの保存先を守るため）
 RECORD_QUEUE_SIZE  = 40     # 保存待ちフレームの上限（約2秒分・約110MB）。超えた分は保存しない
@@ -260,7 +263,7 @@ server_url   = None
 # ============================================================
 # 7.5 処理時間計測用変数
 # ============================================================
-TIMING_LOG_PATH = ("timing_log.csv" if not REPLAY_FILES
+TIMING_LOG_PATH = (os.path.join(LOG_DIR, "timing_log.csv") if not REPLAY_FILES
                    else os.path.join(LOG_DIR, f"timing_replay_{SESSION_TAG}.csv"))
 timing_det      = deque(maxlen=300)   # 検出 (ms)
 timing_trk      = deque(maxlen=300)   # 追跡+Re-ID (ms)
@@ -657,7 +660,7 @@ def handle_event(ev):
         action = "Entry" if ev.type == "entry" else "Exit"
         now_str = datetime.datetime.fromtimestamp(ev.timestamp).strftime("%Y-%m-%d %H:%M:%S")
         try:
-            with open("count.txt", "a", encoding="utf-8") as f:
+            with open(os.path.join(LOG_DIR, "count.txt"), "a", encoding="utf-8") as f:
                 f.write(f"{now_str} - {action} ID:{ev.person_id:03d} "
                         f"(Current: {counter.current_count}人)\n")
         except Exception as e:
@@ -1255,9 +1258,16 @@ def main():
             print(f"  録画: {recorder.recorded}フレーム保存 / {recorder.dropped}フレーム保存できず"
                   + (f"（{recorder.dropped / total:.1%}）" if total else ""))
             for name in recorder.segments:
-                print(f"    {RECORD_DIR}{name}")
+                print(f"    {os.path.join(RECORD_DIR, name)}")
         close_event_log()
         model.close()
+        # Hailo の使用権を返す（返さないと hailort.service に残り、次回起動時に
+        # HAILO_OUT_OF_PHYSICAL_DEVICES(74) になる）
+        try:
+            shared_vdevice.release()
+            print("✓ Hailo VDevice released")
+        except Exception as e:
+            print(f"⚠ VDevice の解放に失敗: {e}")
         if picam2 is not None:
             picam2.stop()
         print("✓ クリーンアップ完了")
