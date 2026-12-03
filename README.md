@@ -1,64 +1,257 @@
 # bus-passenger-counting
 
-Raspberry Pi 5 + Hailo-8 + カメラで、バスの乗降人数をカウントする。
-YOLO11（人物検出）+ BoT-SORT（追跡）+ Re-ID（同一人物の照合）を Hailo-8 上で動かす。
+Raspberry Pi 5 + Hailo（AI HAT+）+ カメラで、バスの乗降人数をカウントする。
+YOLO11（人物検出）+ BoT-SORT（追跡）+ Re-ID（同一人物の照合）を Hailo 上で動かす。
+
+リポジトリ: `yasutake-lab/bus-passenger-counting`（研究室・非公開）
 
 ## 必要なもの
 
 | 項目 | 内容 |
 |---|---|
 | 本体 | Raspberry Pi 5 |
-| AI アクセラレータ | Hailo-8（AI Kit / AI HAT+） |
+| AI アクセラレータ | AI HAT+ 26 TOPS（Hailo-8）または AI HAT+ 13 TOPS（Hailo-8L）。どちらでも動く |
 | カメラ | Raspberry Pi Camera Module 3 Wide（imx708_wide）で動作確認 |
+| カメラケーブル | **Pi 5 用（22 ピン ⇔ 15 ピン）**。カメラ付属の 15 ピン同士のケーブルは Pi 5 に挿さらない |
 | OS | **Raspberry Pi OS (64-bit) bookworm** |
 
-> ⚠ OS は必ず **bookworm** を選ぶこと。`models/*.hef` は HailoRT **4.20.0** 向けにコンパイルされており、
-> 新しい OS（trixie など）では 4.20.0 が入らない可能性がある。
+> ⚠ OS は必ず **bookworm** を選ぶこと。`models/` の .hef は HailoRT **4.20.0** 向けで、
+> trixie の apt には 4.20.0 が無い（4.23 のみ）。Imager では「Raspberry Pi OS (Legacy, 64-bit)」の名前で出ている。
 
 ## 新しい Pi でのセットアップ
 
-### 1. OS を書き込む
+初めてこのシステムを扱う人向けの手順。**上から順番に**進めれば、研究で使っている Pi と同じ環境ができる。
+<!-- 復活用（トラブルシューティングを戻したらこちらに戻す）:
+各ステップの「✅ 確認」に書いてある表示が出たら次へ進む。出なかったら、その場で止めて
+[トラブルシューティング](#トラブルシューティング) を見るか、先輩・先生に相談する。
+-->
+各ステップの「✅ 確認」に書いてある表示が出たら次へ進む。出なかったら、その場で止めて先輩・先生に相談する。
 
-Raspberry Pi Imager で **Raspberry Pi OS (64-bit) bookworm** を SD カードに書き込む。
-Imager の設定で以下を入れておくと楽：
+### 全体の流れ
 
-- ユーザー名・パスワード
-- Wi-Fi
-- SSH を有効化
+| # | やること | 目安 |
+|---|---|---|
+| 1 | OS を書き込み、AI HAT+ とカメラを取り付ける | 15 分 |
+| 2 | 起動して OS とネットワークを確認 | 5 分 |
+| 3 | git を入れる | 2 分 |
+| 4 | SSH 鍵を作る | 2 分 |
+| 5 | 鍵を自分の GitHub アカウントに登録 | 5 分 |
+| 6 | リポジトリを clone | 2 分 |
+| 7 | `setup.sh` を実行 | 数十分（ネット回線しだい） |
+| 8 | 再起動 | 2 分 |
+| 9 | 動作確認（`setup.sh --check`） | 1 分 |
+| 10 | 起動してみる | 5 分 |
 
-Hailo とカメラを取り付けてから起動する。
+---
 
-### 2. GitHub に SSH 鍵を登録して clone
+### ステップ 1. OS を書き込み、部品を取り付ける
+
+1. PC で **Raspberry Pi Imager** を開き、以下を選んで microSD カードに書き込む
+   - デバイス: Raspberry Pi 5
+   - OS: **Raspberry Pi OS (Legacy, 64-bit)** ← 中身が bookworm。新しい方（trixie）は選ばない
+2. 書き込み前の「設定を編集する」で以下を入れる
+   - ホスト名: **他の Pi と重ならない名前**（例: `master2`。研究室の 1 台目は `master`）
+   - ユーザー名・パスワード（ユーザー名は `yaslab` にそろえておくと楽）
+   - Wi-Fi
+   - SSH を有効にする
+3. **Pi の電源を抜いた状態で** AI HAT+ とカメラを取り付ける
+   - カメラケーブルは **Pi 5 用（22 ピン ⇔ 15 ピン）** を使う
+   - Pi 5 側は、ケーブルの金属端子が基板の内側（HDMI 端子と反対側）を向くように挿す
+4. microSD を挿して電源を入れる
+
+### ステップ 2. OS とネットワークを確認する
+
+Pi のターミナル（または SSH）で実行する。
 
 ```bash
-sudo apt update && sudo apt install -y git   # OS によっては git が入っていない
-ssh-keygen -t ed25519
-cat ~/.ssh/id_ed25519.pub   # これを GitHub の Settings → SSH and GPG keys に登録
-git clone git@github.com:K26GJK07/bus-passenger-counting.git ~/bus-passenger-counting
+cat /etc/os-release | grep VERSION_CODENAME
+uname -m
+ping -c 3 google.com
 ```
 
-### 3. セットアップを実行して再起動
+✅ 確認
+
+```
+VERSION_CODENAME=bookworm
+aarch64
+3 packets transmitted, 3 received ...
+```
+
+- `trixie` と出たら OS を間違えている → ステップ 1 からやり直す
+<!-- 復活用（トラブルシューティングを戻したらこちらに戻す）:
+- `ping` が `Temporary failure in name resolution` になる → [トラブルシューティング](#temporary-failure-in-name-resolutionインターネットにつながらない) を見る
+-->
+- `ping` が `Temporary failure in name resolution` になる → ネットワーク（DNS・ゲートウェイ）の設定を先輩・先生に確認してもらう
+
+### ステップ 3. git を入れる
+
+```bash
+sudo apt update
+sudo apt install -y git
+git --version
+```
+
+✅ 確認: `git version 2.xx.x` と表示される
+
+### ステップ 4. SSH 鍵を作る
+
+GitHub からリポジトリを取ってくるための「鍵」を作る。
+
+```bash
+ssh-keygen -t ed25519
+```
+
+質問はすべて **何も入力せず Enter**（保存場所はそのまま、パスフレーズは空でよい）。
+`Overwrite (y/n)?` と聞かれたら、その Pi で鍵をまだ使っていなければ `y`。
+
+```bash
+cat ~/.ssh/id_ed25519.pub
+```
+
+✅ 確認: `ssh-ed25519 AAAA...（長い文字列）... yaslab@master2` のような **1 行** が表示される。これを丸ごとコピーする。
+
+> ⚠ コピーするのは `.pub` の付いた方（公開鍵）だけ。`.pub` の無い `id_ed25519` は秘密鍵なので、絶対に人に渡したり貼り付けたりしない。
+
+### ステップ 5. 鍵を自分の GitHub アカウントに登録する
+
+> 📌 事前準備: 自分の GitHub アカウントを作り、管理者（先輩・先生）に
+> `yasutake-lab/bus-passenger-counting` のメンバーとして追加してもらう。
+> 招待メールが届いたら **Accept invitation** を押して参加しておく（参加していないと clone できない）。
+
+1. GitHub にログインし、右上の自分のアイコン → **Settings**
+2. 左のメニューの **SSH and GPG keys** → **New SSH key**
+3. 入力する
+   - Title: Pi のホスト名（例: `master2`）。どの機器の鍵か分かるようにする
+   - Key type: Authentication Key のまま
+   - Key: ステップ 4 でコピーした 1 行
+4. **Add SSH key** を押す
+
+> ⚠ この鍵を登録すると、その Pi から **自分の GitHub アカウントで** 操作できるようになる。
+> 研究室を離れるときや Pi を手放すときは、同じ画面からこの鍵を **Delete** しておく。
+
+<!-- 復活用（Deploy key で登録する場合の手順。研究室で共有する Pi を管理者が登録するとき用）:
+### ステップ 5. 鍵を GitHub に登録する（Deploy key）
+
+鍵は、このリポジトリだけに使える **Deploy key** として登録する（Pi を失くしても、影響がこのリポジトリだけで済む）。
+
+> 📌 Deploy key の登録には、リポジトリの **Admin 権限**が必要。権限が無い場合は、ステップ 4 でコピーした 1 行を
+> 管理者（先輩・先生）に送って登録してもらう。
+
+登録する人の手順:
+
+1. GitHub で `yasutake-lab/bus-passenger-counting` を開く
+2. **Settings → Deploy keys → Add deploy key**
+3. 入力する
+   - Title: Pi のホスト名（例: `master2`）。どの Pi の鍵か分かるようにする
+   - Key: ステップ 4 でコピーした 1 行
+   - **Allow write access**: その Pi から push する予定があるときだけチェック（見るだけならチェックしない）
+4. **Add key** を押す
+-->
+
+### ステップ 6. リポジトリを clone する
+
+```bash
+ssh -T git@github.com
+```
+
+初回は `Are you sure you want to continue connecting (yes/no/[fingerprint])?` と聞かれるので `yes` と入力する。
+
+✅ 確認: `Hi <自分の GitHub ユーザー名>! You've successfully authenticated, but GitHub does not provide shell access.`
+（後半の「shell access は無い」は正常なメッセージ）
+
+- `Permission denied (publickey)` と出たら、ステップ 5 の鍵の登録ができていない
+- `ssh -T` は成功するのに clone で `Repository not found` と出たら、リポジトリへの招待をまだ Accept していない
+
+```bash
+git clone git@github.com:yasutake-lab/bus-passenger-counting.git ~/bus-passenger-counting
+```
+
+✅ 確認: `ls ~/bus-passenger-counting` で `counter_record.py` や `setup.sh` が見える
+
+### ステップ 7. セットアップを実行する
 
 ```bash
 cd ~/bus-passenger-counting
-./setup.sh      # apt / pip のインストール（時間がかかる）
+./setup.sh
+```
+
+途中で `sudo` のパスワードを聞かれたら入力する。時間がかかるので、終わるまで待つ。
+
+✅ 確認: 最後に次の表示が出る
+
+```
+============================================================
+ インストール完了。Hailo ドライバを読み込むため再起動してください:
+   sudo reboot
+...
+```
+
+- 途中でエラーで止まった（ダウンロードが切れた等）ときは、**もう一度 `./setup.sh` を実行**すればよい。何度実行しても壊れない
+- `WARNING: Retrying ...` は自動でやり直しているだけなので、待っていればよい
+
+`setup.sh` がやっていること（参考）:
+
+- apt で Hailo（4.20.0 に固定・自動更新しないよう hold）、カメラ、OpenCV などをインストール
+- Python 仮想環境 `~/flowcount` を作成し、`requirements.txt` をインストール
+- `.bashrc` に、ログイン時に仮想環境を有効にしてこのフォルダへ移動する設定を追記
+- 出力フォルダ `data/` を作成
+
+### ステップ 8. 再起動する
+
+```bash
 sudo reboot
 ```
 
-`setup.sh` がやること：
+Hailo のドライバは再起動しないと読み込まれない。
 
-- apt で Hailo（4.20.0 に固定・hold）、カメラ、OpenCV などをインストール
-- Python 仮想環境 `~/flowcount` を作成し、`requirements.txt` をインストール
-- `.bashrc` に venv の有効化とプロジェクトへの移動を追記
-- 出力フォルダ `data/` を作成
+### ステップ 9. 動作確認
 
-### 4. 動作確認
+再起動後、もう一度ログインして実行する。
 
 ```bash
 ~/bus-passenger-counting/setup.sh --check
 ```
 
-すべて ✓ になれば OK。
+✅ 確認: すべて ✓ で、最後に `すべて OK です。` と出る（AI HAT+ 13 TOPS の場合の例）
+
+```
+  ✓ Hailo デバイス (/dev/hailo0)
+  ✓ hailort.service 起動中
+  ✓ Hailo ファームウェア 4.20.0
+  ✓ Hailo チップ HAILO8L
+  ✓ カメラ検出 (imx708_wide)
+  ✓ models/hailo8l/yolov11n.hef
+  ✓ models/hailo8l/repvgg_a0_person_reid_512.hef
+  ✓ Python ライブラリの import
+```
+
+AI HAT+ 26 TOPS の場合は `HAILO8` と `models/hailo8/...` になる。
+
+- `✗ カメラが見つからない` → 電源を抜いてからカメラケーブルを挿し直す
+<!-- 復活用（トラブルシューティングを戻したらこちらに戻す）:
+- それ以外の ✗ → [トラブルシューティング](#トラブルシューティング)
+-->
+- それ以外の ✗ → 表示されたメッセージを先輩・先生に見せて相談する
+
+### ステップ 10. 起動してみる
+
+```bash
+cd ~/bus-passenger-counting
+python3 counter_record.py
+```
+
+ログインするとプロンプトの先頭に `(flowcount)` が付いていれば、仮想環境は自動で有効になっている。
+
+✅ 確認
+
+- 最初に `Hailo チップ: hailo8l / 検出: yolov11n / Re-ID: repvgg_a0_person_reid_512` のように、使うチップとモデルが表示される
+- `Running on http://192.168.11.XX:8080` と出るので、同じネットワークの PC のブラウザでその URL を開くと、映像とカウントが見られる
+- 終了は **Ctrl+C**（Ctrl+Z は使わない。Hailo を使ったまま止まり、次に起動できなくなる）
+
+ここまでできたらセットアップ完了。
+
+<!-- ===== 一時的に非表示（セットアップ以外の章）=====
+     復活させるときは、この行と最後の「===== ここまで非表示 =====」の行を削除する
 
 ## 実行
 
@@ -68,7 +261,15 @@ python3 counter_record.py --replay data/recordings/rec_*.mp4  # 録画を再生�
 python3 counter_record.py --replay ... --set REID_MATCH_THRESH=0.8  # 設定を変えて再生
 ```
 
-ブラウザで表示される URL を開くと映像とカウントが見られる。終了は Ctrl+C。
+ブラウザで表示される URL を開くと映像とカウントが見られる。終了は Ctrl+C（Ctrl+Z は使わない）。
+
+起動時に `Hailo チップ: hailo8l / 検出: yolov11n / Re-ID: repvgg_a0_person_reid_512` のように、使うチップとモデルが表示される。
+
+録画データ（`data/`）は git に入っていないので、別の Pi の録画で再生したいときはコピーする:
+
+```bash
+scp yaslab@<元の Pi>:~/bus-passenger-counting/data/recordings/rec_XXXX.mp4 ~/bus-passenger-counting/data/recordings/
+```
 
 ## フォルダ構成
 
@@ -139,4 +340,17 @@ sudo systemctl restart hailort.service
 rpicam-hello --list-cameras
 ```
 
-で何も出なければ、ケーブルの向き・挿し込みを確認する。
+で何も出なければ、電源を切ってからケーブルの向き・挿し込みを確認する（Pi 5 は 22 ピンの専用ケーブル）。
+
+### `HEF format is not compatible with device`
+
+チップとモデルが合っていない（例: Hailo-8 用の .hef を Hailo-8L で読み込んだ）。
+通常は自動で選ばれるので、`--set HAILO_ARCH=...` で違うチップを指定していないか確認する。
+
+### `Temporary failure in name resolution`（インターネットにつながらない）
+
+IP アドレスを固定したときに、DNS やゲートウェイが空のままになっていることが多い。
+`cat /etc/resolv.conf` に `nameserver` の行が無ければ、`sudo nmtui` →「Edit a connection」で
+「DNS servers」と「Gateway」を設定し、「Activate a connection」で接続を入れ直す。
+
+===== ここまで非表示 ===== -->
