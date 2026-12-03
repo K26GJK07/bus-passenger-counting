@@ -1,0 +1,10 @@
+# pip で入れるパッケージ（venv: ~/flowcount）
+#
+# venv は --system-site-packages で作るため、以下は apt 版をそのまま使う（ここには書かない）:
+#   numpy, scipy, opencv(cv2), matplotlib, flask, picamera2, hailo_platform
+# apt 版の numpy に合わせてビルドするため、setup.sh では
+#   pip install Cython → pip install --no-build-isolation -r requirements.txt
+# の順で入れる。
+
+lapx==0.9.4          # BoT-SORT の割り当て計算（import lap）
+cython-bbox==0.1.5   # BoT-SORT の IoU 計算（ビルドに Cython が必要）
