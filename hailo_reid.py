@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 hailo_reid.py
-FastReIDInterface の代替として Hailo-8 上で Re-ID 特徴抽出を行うクラス。
+FastReIDInterface の代替として Hailo-8 / Hailo-8L 上で Re-ID 特徴抽出を行うクラス。
 
 BoT-SORT の bot_sort.py から以下のように呼ばれる:
     self.encoder = HailoReIDEncoder(hef_path)
@@ -26,7 +26,7 @@ from hailo_platform import (
 
 class HailoReIDEncoder:
     """
-    Hailo-8 上で repvgg_a0_person_reid_2048.hef を使い
+    Hailo 上で repvgg_a0_person_reid_*.hef（2048 / 512 次元）を使い
     人物クロップ画像から特徴ベクトルを抽出するクラス。
 
     FastReIDInterface と同じ inference(img, dets) インターフェースを持つ。
@@ -39,7 +39,7 @@ class HailoReIDEncoder:
     def __init__(self, hef_path: str, vdevice=None):
         """
         Args:
-            hef_path: repvgg_a0_person_reid_2048.hef のパス
+            hef_path: repvgg_a0_person_reid_*.hef のパス
             vdevice : 共有VDevice（Noneの場合は新規作成）
         """
         print(f"[HailoReID] モデルをロード中: {hef_path}")
@@ -67,7 +67,10 @@ class HailoReIDEncoder:
         # 入力キー名をキャッシュ
         self.input_key = list(self.input_params.keys())[0]
 
-        print("[HailoReID] ✓ モデルロード完了")
+        # 特徴ベクトルの次元数はモデルの出力から読む（2048 / 512）
+        self.feature_dim = int(np.prod(self.hef.get_output_vstream_infos()[0].shape))
+
+        print(f"[HailoReID] ✓ モデルロード完了（特徴量 {self.feature_dim} 次元）")
 
     def _crop_person(self, img: np.ndarray, bbox: np.ndarray) -> np.ndarray:
         """
@@ -104,10 +107,10 @@ class HailoReIDEncoder:
         Args:
             crops: クロップ画像のリスト（各 RGB UINT8）
         Returns:
-            特徴ベクトル配列 shape=(N, 2048) L2正規化済み
+            特徴ベクトル配列 shape=(N, feature_dim) L2正規化済み
         """
         if not crops:
-            return np.empty((0, 2048), dtype=np.float32)
+            return np.empty((0, self.feature_dim), dtype=np.float32)
 
         # バッチ作成
         batch = np.stack(crops, axis=0)  # (N, H, W, 3)
@@ -135,14 +138,14 @@ class HailoReIDEncoder:
                     break
 
                 if feature is None:
-                    feature = np.zeros(2048, dtype=np.float32)
+                    feature = np.zeros(self.feature_dim, dtype=np.float32)
 
                 # L2 正規化
                 norm    = np.linalg.norm(feature)
                 feature = feature / (norm + 1e-8)
                 features_list.append(feature)
 
-        return np.stack(features_list, axis=0)  # (N, 2048)
+        return np.stack(features_list, axis=0)  # (N, feature_dim)
 
     def inference(self, img: np.ndarray, det: np.ndarray) -> np.ndarray:
         """
@@ -154,10 +157,10 @@ class HailoReIDEncoder:
                   ※ BoT-SORT から渡される形式
 
         Returns:
-            特徴ベクトル配列 shape=(N, 2048) L2正規化済み
+            特徴ベクトル配列 shape=(N, feature_dim) L2正規化済み
         """
         if det is None or len(det) == 0:
-            return np.empty((0, 2048), dtype=np.float32)
+            return np.empty((0, self.feature_dim), dtype=np.float32)
 
         # 各検出ボックスから人物クロップを切り出す
         crops = [self._crop_person(img, bbox) for bbox in det]

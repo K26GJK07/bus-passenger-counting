@@ -12,6 +12,7 @@ network.rpk (yolo11n) を使い、IMX500内蔵NPUで人物検出を行います�
 
 import numpy as np
 import cv2
+import os
 import time
 import threading
 import socket
@@ -21,7 +22,8 @@ from picamera2.devices import IMX500
 from picamera2.devices.imx500 import NetworkIntrinsics
 
 # ── 設定 ────────────────────────────────────────────────────────────────
-NETWORK_RPK_PATH = "/home/yaslab/models/yolo11n_imx_model/network.rpk"
+NETWORK_RPK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "..", "models", "imx500", "yolo11n_imx_model", "network.rpk")
 CONF_THRESHOLD   = 0.3        # 検出閾値
 CAMERA_SIZE      = (1280, 720)
 FLASK_PORT       = 5000

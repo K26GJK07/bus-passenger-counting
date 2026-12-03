@@ -6,6 +6,7 @@
 #   使い方:
 #     ./setup.sh          … インストール（初回。終わったら再起動）
 #     ./setup.sh --check  … 再起動後の動作確認だけ行う
+#     ./setup.sh --models … 比較用の大きいモデル（yolov11m / l）を取得（all で両チップ分）
 # ============================================================
 set -euo pipefail
 
@@ -32,24 +33,26 @@ check() {
     fw=$(echo "$ident" | awk -F': ' '/Firmware Version/{print $2}' | awk '{print $1}')
     if [ "$fw" = "$HAILO_VERSION" ]; then ok "Hailo ファームウェア $fw"; else ng "Hailo ファームウェアが ${fw:-不明}（期待値 $HAILO_VERSION）"; fi
 
-    # チップの種類（HAILO8 = 26 TOPS / HAILO8L = 13 TOPS）と、モデルのコンパイル先が合っているか
+    # チップの種類（HAILO8 = 26 TOPS / HAILO8L = 13 TOPS）
     arch=$(echo "$ident" | awk -F': ' '/Device Architecture/{print $2}' | tr -d ' ')
-    hef_arch=$(hailortcli parse-hef "$PROJECT_DIR/models/yolov11n.hef" 2>/dev/null | awk -F': ' '/compiled for/{print $2}' | tr -d ' ')
-    if [ -z "$arch" ]; then
-        ng "Hailo チップの種類が取得できない"
-    elif [ "$arch" = "$hef_arch" ] || [ "$hef_arch" = "HAILO8L" ]; then
-        ok "Hailo チップ $arch（モデルは $hef_arch 向け）"
-    else
-        ng "Hailo チップは $arch ですが、models/ のモデルは $hef_arch 向けです（$arch 用のモデルが必要）"
-    fi
+    if [ -n "$arch" ]; then ok "Hailo チップ $arch"; else ng "Hailo チップの種類が取得できない"; fi
 
     cams=$(rpicam-hello --list-cameras 2>/dev/null || true)
     cam=$(echo "$cams" | awk '/^[0-9] :/{print $3; exit}')
     if [ -n "$cam" ]; then ok "カメラ検出 ($cam)"; else ng "カメラが見つからない（ケーブルの向き・挿し込みを確認）"; fi
 
-    for f in yolov11n.hef repvgg_a0_person_reid_2048.hef; do
-        if [ -f "$PROJECT_DIR/models/$f" ]; then ok "models/$f"; else ng "models/$f が無い"; fi
-    done
+    # models/<チップの種類>/ に、そのチップ向けの YOLO と Re-ID があるか
+    if [ -n "$arch" ]; then
+        mdir="models/${arch,,}"
+        reid=$(ls "$PROJECT_DIR/$mdir" 2>/dev/null | grep -m1 'reid.*\.hef$' || true)
+        for f in yolov11n.hef ${reid:-"(Re-ID の .hef)"}; do
+            p="$PROJECT_DIR/$mdir/$f"
+            hef_arch=$(hailortcli parse-hef "$p" 2>/dev/null | awk -F': ' '/compiled for/{print $2}' | tr -d ' ' || true)
+            if [ ! -f "$p" ]; then ng "$mdir/$f が無い"
+            elif [ "$hef_arch" != "$arch" ]; then ng "$mdir/$f は ${hef_arch:-不明} 向け（$arch 用が必要）"
+            else ok "$mdir/$f"; fi
+        done
+    fi
 
     if [ -x "$VENV_DIR/bin/python3" ] && (cd /tmp && "$VENV_DIR/bin/python3" -c "
 import numpy, scipy, cv2, flask, lap, cython_bbox, picamera2, hailo_platform
@@ -65,7 +68,47 @@ print('    numpy', numpy.__version__, '/ opencv', cv2.__version__, '/ hailort', 
     fi
 }
 
+# ------------------------------------------------------------
+# 比較用モデルのダウンロード（--models）
+#   yolov11m / yolov11l は大きいので git には入れず、必要な Pi でだけ取得する
+#   ./setup.sh --models       … 接続中のチップ用だけ
+#   ./setup.sh --models all   … hailo8 / hailo8l 両方
+# ------------------------------------------------------------
+MODEL_ZOO_URL="https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/ModelZoo/Compiled/v2.14.0"   # HailoRT 4.20 向け
+EXTRA_MODELS=(yolov11m yolov11l)
+
+download_models() {
+    local archs
+    if [ "${1:-}" = "all" ]; then
+        archs=(hailo8 hailo8l)
+    else
+        local a
+        a=$(hailortcli fw-control identify 2>/dev/null | tr -d '\0' | awk -F': ' '/Device Architecture/{print tolower($2)}' | tr -d ' ' || true)
+        [ -n "$a" ] || { echo "Hailo チップを判定できません。'./setup.sh --models all' で両方取得できます"; exit 1; }
+        archs=("$a")
+    fi
+
+    step "比較用モデルのダウンロード（${archs[*]}）"
+    for arch in "${archs[@]}"; do
+        mkdir -p "$PROJECT_DIR/models/$arch"
+        for m in "${EXTRA_MODELS[@]}"; do
+            local dst="$PROJECT_DIR/models/$arch/$m.hef"
+            if [ -f "$dst" ]; then ok "models/$arch/$m.hef（取得済み）"; continue; fi
+            if curl -fL --progress-bar -o "$dst.part" "$MODEL_ZOO_URL/$arch/$m.hef"; then
+                mv "$dst.part" "$dst"
+                ok "models/$arch/$m.hef（$(du -h "$dst" | cut -f1)）"
+            else
+                rm -f "$dst.part"
+                echo "  ✗ models/$arch/$m.hef のダウンロードに失敗"; exit 1
+            fi
+        done
+    done
+    echo
+    echo "使い方: python3 counter_record.py --set YOLO_MODEL=yolov11m"
+}
+
 if [ "${1:-}" = "--check" ]; then check; exit 0; fi
+if [ "${1:-}" = "--models" ]; then download_models "${2:-}"; exit 0; fi
 
 # ------------------------------------------------------------
 # 0. 環境チェック

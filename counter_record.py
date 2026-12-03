@@ -141,10 +141,11 @@ class HailoYOLODetector:
 # ============================================================
 # 4. 基本設定
 # ============================================================
-#YOLO_HEF_PATH     = os.path.join(MODEL_DIR, "yolov11s.hef")
-YOLO_HEF_PATH     = os.path.join(MODEL_DIR, "yolov11n.hef")
-REID_HEF_PATH     = os.path.join(MODEL_DIR, "repvgg_a0_person_reid_2048.hef")
-MODEL_NAME        = os.path.splitext(os.path.basename(YOLO_HEF_PATH))[0]   # 表示・ログ用
+# モデルは models/<チップの種類>/ から選ぶ（パスは 6.9 の設定上書きの後で決める）
+#   models/hailo8/  … AI HAT+ 26 TOPS（Hailo-8）  : Re-ID は 2048 次元
+#   models/hailo8l/ … AI HAT+ 13 TOPS（Hailo-8L） : Re-ID は 512 次元
+HAILO_ARCH        = None        # None = 起動時に自動判定。"hailo8" / "hailo8l" で固定もできる
+YOLO_MODEL        = "yolov11n"  # "yolov11n"（軽い）/ "yolov11s"（精度寄り）
 CONF_THRESHOLD    = 0.25   # 低スコア検出も BoT-SORT の2段目の照合に使うため 0.5 → 0.25
 #TARGET_RESOLUTION = (640, 480)
 TARGET_RESOLUTION = (1280, 720)
@@ -230,7 +231,37 @@ for _item in RUN_ARGS.set:
 # ほかの値から計算している設定は、上書き後に計算し直す
 if "TRACK_BUFFER_SEC" in OVERRIDES and "EXIT_CONFIRM_MID_SEC" not in OVERRIDES:
     EXIT_CONFIRM_MID_SEC = TRACK_BUFFER_SEC
-MODEL_NAME  = os.path.splitext(os.path.basename(YOLO_HEF_PATH))[0]
+
+def detect_hailo_arch():
+    """接続されている Hailo チップの種類を "hailo8" / "hailo8l" で返す"""
+    from hailo_platform import Device
+    try:
+        dev = Device()
+        try:
+            arch = str(dev.control.identify().device_architecture)
+        finally:
+            dev.release()
+    except Exception as e:
+        raise SystemExit(f"Hailo チップの種類を判定できませんでした: {e}\n"
+                         "  --set HAILO_ARCH=hailo8 または hailo8l で指定してください")
+    arch = arch.split(".")[-1].lower()          # "DeviceArchitectureTypes.HAILO8L" → "hailo8l"
+    if arch not in ("hailo8", "hailo8l"):
+        raise SystemExit(f"未対応の Hailo チップです: {arch}")
+    return arch
+
+if HAILO_ARCH is None:
+    HAILO_ARCH = detect_hailo_arch()
+MODEL_ARCH_DIR = os.path.join(MODEL_DIR, HAILO_ARCH)
+YOLO_HEF_PATH  = os.path.join(MODEL_ARCH_DIR, f"{YOLO_MODEL}.hef")
+_reid_hefs     = sorted(f for f in os.listdir(MODEL_ARCH_DIR) if "reid" in f and f.endswith(".hef")) \
+                 if os.path.isdir(MODEL_ARCH_DIR) else []
+if not os.path.isfile(YOLO_HEF_PATH) or not _reid_hefs:
+    raise SystemExit(f"{MODEL_ARCH_DIR} に {YOLO_MODEL}.hef と Re-ID の .hef が必要です")
+REID_HEF_PATH  = os.path.join(MODEL_ARCH_DIR, _reid_hefs[0])
+MODEL_NAME     = YOLO_MODEL                                   # 表示・ログ用
+REID_MODEL     = os.path.splitext(_reid_hefs[0])[0]
+print(f"Hailo チップ: {HAILO_ARCH} / 検出: {YOLO_MODEL} / Re-ID: {REID_MODEL}")
+
 _mode_tag   = "replay_" if REPLAY_FILES else ""
 EVENT_LOG   = os.path.join(LOG_DIR, f"events_{_mode_tag}{SESSION_TAG}.csv")
 SESSION_LOG = os.path.join(LOG_DIR, f"session_{_mode_tag}{SESSION_TAG}.json")
@@ -343,11 +374,11 @@ bot_args.reid_hef_path = REID_HEF_PATH
 bot_args.track_buffer  = int(round(TRACK_BUFFER_SEC * 30))  # BoT-SORT は30fps換算のフレーム数で指定
 
 # ============================================================
-# 9. 共有 VDevice 作成（Hailo-8 は1つなので必ず共有する）
+# 9. 共有 VDevice 作成（Hailo は1つなので必ず共有する）
 # ============================================================
 from hailo_platform import HailoSchedulingAlgorithm
 
-print("Initializing Hailo-8 VDevice (with scheduler)...")
+print(f"Initializing {HAILO_ARCH} VDevice (with scheduler)...")
 params = VDevice.create_params()
 params.scheduling_algorithm = HailoSchedulingAlgorithm.ROUND_ROBIN
 params.multi_process_service = True   # ← hailort_service経由で接続
@@ -362,7 +393,7 @@ print("✓ BoT-SORT initialized (Hailo Re-ID enabled)")
 # ============================================================
 # 10. YOLO モデル初期化
 # ============================================================
-print(f"Loading {MODEL_NAME} on Hailo-8...")
+print(f"Loading {MODEL_NAME} on {HAILO_ARCH}...")
 model = HailoYOLODetector(YOLO_HEF_PATH, vdevice=shared_vdevice, conf_threshold=CONF_THRESHOLD)
 print(f"✓ {MODEL_NAME} loaded successfully.")
 
@@ -602,6 +633,7 @@ def init_event_log():
         "started_at": fmt_time(time.time()),
         "hostname": socket.gethostname(),
         "model": MODEL_NAME, "conf_threshold": CONF_THRESHOLD,
+        "hailo_arch": HAILO_ARCH, "reid_model": REID_MODEL,
         "resolution": list(TARGET_RESOLUTION),
         "flip_horizontal": FLIP_HORIZONTAL, "flip_vertical": FLIP_VERTICAL,
         "door_side": DOOR_SIDE, "door_ratio": DOOR_RATIO, "exit_area_ratio": EXIT_AREA_RATIO,
@@ -790,7 +822,7 @@ def index():
     <body>
         <div class="container">
             <h1>🚌 乗降客計数システム [計測版]</h1>
-            <div class="subtitle">YOLO11 + BoT-SORT with Re-ID on Raspberry Pi 5 + Hailo-8</div>
+            <div class="subtitle">YOLO11 + BoT-SORT with Re-ID on Raspberry Pi 5 + __HAILO_ARCH__</div>
             <img src="/video_feed" class="video" alt="リアルタイム映像">
             <div class="stats">
                 <div style="font-size: 1.5em; margin-bottom: 15px;">📊 統計情報</div>
@@ -862,7 +894,7 @@ def index():
     '''
     # 写真枚数の表示切り替え（SHOW_PHOTO_COUNT）
     photo_style = "" if SHOW_PHOTO_COUNT else "display:none"
-    return html.replace("__PHOTO_STYLE__", photo_style).replace("__MODEL_NAME__", MODEL_NAME)
+    return html.replace("__PHOTO_STYLE__", photo_style).replace("__MODEL_NAME__", MODEL_NAME).replace("__HAILO_ARCH__", HAILO_ARCH)
 
 @app.route('/stats')
 def stats():
@@ -1161,7 +1193,7 @@ def main():
 
     print("=" * 60)
     print("入退室カウンター [計測版]" + ("  ▶ 再生モード" if REPLAY_FILES else ""))
-    print("(YOLO11 + BoT-SORT on Raspberry Pi 5 + Hailo-8)")
+    print(f"(YOLO11 + BoT-SORT on Raspberry Pi 5 + {HAILO_ARCH})")
     print("=" * 60)
     print(f"モデル: {MODEL_NAME}  CONF_THRESHOLD: {CONF_THRESHOLD}")
     print("Re-ID機能: ON (常時)")

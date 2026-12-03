@@ -11,3 +11,7 @@ __pycache__/
 
 # 実行時の出力（ログ・録画・写真）は git 管理外
 data/
+
+# 比較用の大きいモデルは ./setup.sh --models で取得する（git 管理外）
+models/*/yolov11m.hef
+models/*/yolov11l.hef
