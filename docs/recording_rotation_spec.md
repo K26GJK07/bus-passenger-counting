@@ -112,7 +112,7 @@ logs/
 
 ---
 
-## 9. config（`config_spec.md` にも反映済み）
+## 9. config（この機能の実装時に `config/schema.py` へ追加。`config_spec.md` §6.2）
 
 - `[recording]`: `enable`（開発ON/本番OFF） / `date_folders` / `keep`（既定 **0＝削除しない**） / `segment_sec` / `min_free_gb` / `queue_size`
 - `[logs]`（新設）: `date_folders` / `keep`（既定 **7**）

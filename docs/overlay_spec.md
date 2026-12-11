@@ -72,7 +72,7 @@
 
 ---
 
-## 6. config（`[overlay]`・`config_spec.md` にも定義）
+## 6. config（`[overlay]`。この機能の実装時に `config/schema.py` へ追加。`config_spec.md` §6.2）
 - `show_counts_hud`（既定ON） / `show_zone_labels`（ON） / `show_trails`（ON） / `show_timing`（**既定OFF**） / `font_scale`（既定1.0）
 - これらは `draw.py` が読む。`live.draw_overlay=true` のとき（normalモード・デバッグ再生）に効く。
 
