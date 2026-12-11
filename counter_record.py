@@ -17,20 +17,59 @@ from collections import deque
 from flask import Flask, Response
 
 # ============================================================
-# 0. 起動オプション（再生モード・設定の上書き）
+# 0. 起動オプションと設定の読み込み（config.toml。docs/config_spec.md）
 # ============================================================
-#   ライブ        : python3 counter_record.py
-#   再生          : python3 counter_record.py --replay data/recordings/rec_20261031_120000_*.mp4
-#   設定を変えて再生: python3 counter_record.py --replay ... --set REID_MATCH_THRESH=0.8 --set DOOR_RATIO=0.35
+#   ライブ（config.toml の設定ですぐ起動） : python3 counter_record.py
+#   設定画面（保存・今回だけ変えて起動・再生）: python3 counter_record.py --configure
+#   スクリプト用（普段は画面で十分）
+#     再生          : python3 counter_record.py --replay data/recordings/rec_20261031_120000_*.mp4
+#     今回だけ変える: python3 counter_record.py --replay ... --set tracking.reid_match_thresh=0.8
 def get_run_args():
     p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--configure", action="store_true")
     p.add_argument("--replay", nargs="+", metavar="MP4", default=None)
-    p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
+    p.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE")
     return p.parse_known_args()[0]
 
+def detect_hailo_arch(fatal=True):
+    """接続されている Hailo チップの種類を "hailo8" / "hailo8l" で返す（fatal=False なら失敗時 None）"""
+    try:
+        from hailo_platform import Device
+        dev = Device()
+        try:
+            arch = str(dev.control.identify().device_architecture)
+        finally:
+            dev.release()
+        arch = arch.split(".")[-1].lower()      # "DeviceArchitectureTypes.HAILO8L" → "hailo8l"
+        if arch not in ("hailo8", "hailo8l"):
+            raise RuntimeError(f"未対応の Hailo チップです: {arch}")
+        return arch
+    except Exception as e:
+        if not fatal:
+            return None
+        raise SystemExit(f"Hailo チップの種類を判定できませんでした: {e}\n"
+                         "  config.toml の [model] hailo_arch を \"hailo8\" か \"hailo8l\" にして固定してください")
+
 RUN_ARGS = get_run_args()
+from config import loader as config_loader
+from config.loader import ConfigError
+
+try:
+    if RUN_ARGS.configure:
+        if RUN_ARGS.set or RUN_ARGS.replay:
+            print("⚠ --configure のときは --set / --replay を使いません（画面で選んでください）")
+        from config import launcher
+        _result = launcher.run(allow_run=True, arch=detect_hailo_arch(fatal=False))
+        if _result is None:            # 保存して終了 / 保存せずに終了（起動しない）
+            sys.exit(10)               # 10 = 設定画面で終わった（start.sh はこのとき tmux をすぐ閉じる）
+        CFG, _replay = _result.cfg, _result.replay_files
+    else:
+        CFG, _replay = config_loader.load(set_items=RUN_ARGS.set), RUN_ARGS.replay
+except ConfigError as e:
+    raise SystemExit(f"✗ 設定エラー:\n{e}")
+
 # 下で作業フォルダを BoT-SORT に移すので、その前に絶対パスにしておく
-REPLAY_FILES = sorted(os.path.abspath(f) for f in RUN_ARGS.replay) if RUN_ARGS.replay else None
+REPLAY_FILES = sorted(os.path.abspath(f) for f in _replay) if _replay else None
 
 # ============================================================
 # 1. Python 3.10+ & NumPy 互換性対策
@@ -49,8 +88,6 @@ if not hasattr(collections, 'Mapping'):
 # ============================================================
 # パスはすべてこのファイルの場所（プロジェクトフォルダ）を基準にする
 PROJECT_DIR   = os.path.dirname(os.path.abspath(__file__))
-MODEL_DIR     = os.path.join(PROJECT_DIR, "models")
-DATA_DIR      = os.path.join(PROJECT_DIR, "data")
 BOT_SORT_PATH = os.path.join(PROJECT_DIR, "BoT-SORT")
 sys.path.insert(0, BOT_SORT_PATH)
 sys.path.insert(0, PROJECT_DIR)   # hailo_reid.py の場所
@@ -139,127 +176,71 @@ class HailoYOLODetector:
 
 
 # ============================================================
-# 4. 基本設定
+# 4. 設定値（config.toml → CFG。ここでは名前を付け直すだけ。値は --configure の画面で変える）
 # ============================================================
-# モデルは models/<チップの種類>/ から選ぶ（パスは 6.9 の設定上書きの後で決める）
+# モデルは models/<チップの種類>/ から選ぶ
 #   models/hailo8/  … AI HAT+ 26 TOPS（Hailo-8）  : Re-ID は 2048 次元
 #   models/hailo8l/ … AI HAT+ 13 TOPS（Hailo-8L） : Re-ID は 512 次元
-HAILO_ARCH        = None        # None = 起動時に自動判定。"hailo8" / "hailo8l" で固定もできる
-YOLO_MODEL        = "yolov11n"  # "yolov11n"（軽い）/ "yolov11s"（精度寄り）
-CONF_THRESHOLD    = 0.25   # 低スコア検出も BoT-SORT の2段目の照合に使うため 0.5 → 0.25
-#TARGET_RESOLUTION = (640, 480)
-TARGET_RESOLUTION = (1280, 720)
-#TARGET_RESOLUTION = (1920, 1080)
+HAILO_ARCH        = CFG.model.hailo_arch if CFG.model.hailo_arch != "auto" else detect_hailo_arch()
+YOLO_MODEL        = CFG.model.yolo_model
+CONF_THRESHOLD    = CFG.model.conf_threshold
+TARGET_RESOLUTION = CFG.model.size
 
-# ゾーン設定（ここだけ変えれば、判定・境界線・ラベル表示がすべて切り替わる）
-DOOR_SIDE       = "left"   # door ゾーンの位置："left"（左）または "right"（右）
-DOOR_RATIO      = 0.40     # door ゾーンが画面幅に占める割合（inside は残り）
-EXIT_AREA_RATIO = 0.08     # 出口判定エリア：door 側の画面端からの幅（画面幅に対する割合）
-                           # 実際のドアの位置に合わせる。DOOR_RATIO を変えても動かない
+# ゾーン設定（判定・境界線・ラベル表示がすべてこれで切り替わる）
+DOOR_SIDE       = CFG.zone.door_side
+DOOR_RATIO      = CFG.zone.door_ratio
+EXIT_AREA_RATIO = CFG.zone.exit_area_ratio
 
-# カメラの向き（取り付け状態に合わせて変更）
-FLIP_HORIZONTAL = False
-FLIP_VERTICAL   = True
+# カメラの向き
+FLIP_HORIZONTAL = CFG.camera.flip_horizontal
+FLIP_VERTICAL   = CFG.camera.flip_vertical
 
-# ============================================================
-# 5. Re-ID 設定
-# ============================================================
-# Re-ID は常時使用（BoT-SORT の照合と、降車後に戻ってきた人の照合に使う）
+# 追跡・乗降判定（時間はすべて秒）。Re-ID は常時使用
+TRACKER_FPS           = CFG.tracking.tracker_fps
+TRACK_BUFFER_SEC      = CFG.tracking.track_buffer_sec
+ENTRY_CONFIRM_SEC     = CFG.tracking.entry_confirm_sec
+EXIT_CONFIRM_AREA_SEC = CFG.tracking.exit_confirm_area_sec
+EXIT_CONFIRM_MID_SEC  = CFG.tracking.exit_confirm_mid_eff   # 0 なら TRACK_BUFFER_SEC
+STABLE_FRAMES         = CFG.tracking.stable_frames
+MATCH_DELAY_SEC       = CFG.tracking.match_delay_sec
+REID_MATCH_THRESH     = CFG.tracking.reid_match_thresh
+GALLERY_TTL_SEC       = CFG.tracking.gallery_ttl_sec
 
-# ============================================================
-# 5.5 追跡・乗降判定の設定（時間はすべて秒）
-# ============================================================
-TRACKER_FPS           = 20     # BoT-SORT に渡すFPS（実測のFPSに合わせる）
-TRACK_BUFFER_SEC      = 1.5    # 見失ったトラックを保持する時間
-ENTRY_CONFIRM_SEC     = 0.4    # inside に入ってから乗車確定まで
-EXIT_CONFIRM_AREA_SEC = 0.4    # 出口判定エリアで消えてから降車確定まで
-EXIT_CONFIRM_MID_SEC  = TRACK_BUFFER_SEC   # それ以外の door ゾーンで消えてから降車確定まで
-STABLE_FRAMES         = 3      # 乗車判定の対象にする最小検出フレーム数
-MATCH_DELAY_SEC       = 0.3    # 新しく現れた人を照合するまでの待機時間
-REID_MATCH_THRESH     = 0.75   # 同一人物とみなす類似度（録画データで要調整）
-GALLERY_TTL_SEC       = 30.0   # 降車した人の特徴量を記憶する時間
+# 表示（web配信が OFF なら Flask を起動せず、描画も省く）
+WEB_STREAM   = CFG.live.web_stream
+OPEN_BROWSER = CFG.launch.open_browser and WEB_STREAM
 
-# ============================================================
-# 5.6 イベントログ設定
-# ============================================================
-LOG_DIR      = os.path.join(DATA_DIR, "logs")
+# イベントログ
+LOG_DIR      = CFG.paths.log_dir
 SESSION_TAG  = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-EVENT_LOG    = os.path.join(LOG_DIR, f"events_{SESSION_TAG}.csv")
-SESSION_LOG  = os.path.join(LOG_DIR, f"session_{SESSION_TAG}.json")
 
-# ============================================================
-# 6. 入退室カウンター設定
-# ============================================================
-ENABLE_PHOTO_CAPTURE = True
-PHOTO_SAVE_DIR       = os.path.join(DATA_DIR, "entry_photos")
-PHOTO_QUALITY        = 95
-SHOW_PHOTO_COUNT     = False   # ブラウザに写真枚数を表示するか（True で表示）
+# 乗降写真
+ENABLE_PHOTO_CAPTURE = CFG.photo.enable
+PHOTO_SAVE_DIR       = CFG.paths.photo_dir
+PHOTO_QUALITY        = CFG.photo.quality
+SHOW_PHOTO_COUNT     = CFG.photo.show_count
 
-# ============================================================
-# 6.5 録画設定（起動している間ずっと録画する）
-# ============================================================
-# 描画前の映像（反転済み）を保存し、フレームごとの時刻を CSV に残す。
+# 録画（描画前の映像（反転済み）を保存し、フレームごとの時刻を CSV に残す）
 # 動画の FPS は TRACKER_FPS を書き込むが、正確な時刻は CSV の timestamp を使うこと。
-ENABLE_RECORDING   = True
-RECORD_DIR         = os.path.join(DATA_DIR, "recordings")
-RECORD_SEGMENT_SEC = 300    # 1ファイルの長さ（秒）。電源が落ちたとき失うのは書き込み中の1ファイルだけ
-RECORD_MIN_FREE_GB = 2.0    # 空き容量がこれを下回ったら録画を止める（ログの保存先を守るため）
-RECORD_QUEUE_SIZE  = 40     # 保存待ちフレームの上限（約2秒分・約110MB）。超えた分は保存しない
+ENABLE_RECORDING   = CFG.recording.enable
+RECORD_DIR         = CFG.paths.record_dir
+RECORD_SEGMENT_SEC = CFG.recording.segment_sec   # 電源が落ちたとき失うのは書き込み中の1ファイルだけ
+RECORD_MIN_FREE_GB = CFG.recording.min_free_gb   # これを下回ったら録画を止める（ログの保存先を守るため）
+RECORD_QUEUE_SIZE  = CFG.recording.queue_size    # 保存待ちフレームの上限。超えた分は保存しない
 
-# ============================================================
-# 6.9 再生モードの設定と、設定値の上書き（--set NAME=VALUE）
-# ============================================================
+# 再生モードでは録画・写真を作らない
 if REPLAY_FILES:
-    ENABLE_RECORDING     = False   # 再生中は録画しない
-    ENABLE_PHOTO_CAPTURE = False   # 写真も保存しない（必要なら --set で True に）
+    ENABLE_RECORDING     = False
+    ENABLE_PHOTO_CAPTURE = False
 
-import ast
-OVERRIDES = {}
-for _item in RUN_ARGS.set:
-    _name, _sep, _value = _item.partition("=")
-    _name = _name.strip()
-    if not _sep or not _name.isupper() or _name not in globals():
-        raise SystemExit(f"--set の指定が正しくありません: {_item!r}"
-                         "（例: --set REID_MATCH_THRESH=0.8）")
-    try:
-        _val = ast.literal_eval(_value.strip())
-    except (ValueError, SyntaxError):
-        _val = _value.strip()          # 文字列として扱う（例: DOOR_SIDE=right）
-    globals()[_name] = _val
-    OVERRIDES[_name] = _val
+OVERRIDES = CFG.overrides      # 今回だけ変えた設定（画面の「今回だけ変えて起動」または --set）
 
-# ほかの値から計算している設定は、上書き後に計算し直す
-if "TRACK_BUFFER_SEC" in OVERRIDES and "EXIT_CONFIRM_MID_SEC" not in OVERRIDES:
-    EXIT_CONFIRM_MID_SEC = TRACK_BUFFER_SEC
-
-def detect_hailo_arch():
-    """接続されている Hailo チップの種類を "hailo8" / "hailo8l" で返す"""
-    from hailo_platform import Device
-    try:
-        dev = Device()
-        try:
-            arch = str(dev.control.identify().device_architecture)
-        finally:
-            dev.release()
-    except Exception as e:
-        raise SystemExit(f"Hailo チップの種類を判定できませんでした: {e}\n"
-                         "  --set HAILO_ARCH=hailo8 または hailo8l で指定してください")
-    arch = arch.split(".")[-1].lower()          # "DeviceArchitectureTypes.HAILO8L" → "hailo8l"
-    if arch not in ("hailo8", "hailo8l"):
-        raise SystemExit(f"未対応の Hailo チップです: {arch}")
-    return arch
-
-if HAILO_ARCH is None:
-    HAILO_ARCH = detect_hailo_arch()
-MODEL_ARCH_DIR = os.path.join(MODEL_DIR, HAILO_ARCH)
-YOLO_HEF_PATH  = os.path.join(MODEL_ARCH_DIR, f"{YOLO_MODEL}.hef")
-_reid_hefs     = sorted(f for f in os.listdir(MODEL_ARCH_DIR) if "reid" in f and f.endswith(".hef")) \
-                 if os.path.isdir(MODEL_ARCH_DIR) else []
-if not os.path.isfile(YOLO_HEF_PATH) or not _reid_hefs:
-    raise SystemExit(f"{MODEL_ARCH_DIR} に {YOLO_MODEL}.hef と Re-ID の .hef が必要です")
-REID_HEF_PATH  = os.path.join(MODEL_ARCH_DIR, _reid_hefs[0])
+try:
+    YOLO_HEF_PATH, REID_HEF_PATH = config_loader.model_paths(HAILO_ARCH, YOLO_MODEL)
+except ConfigError as e:
+    raise SystemExit(f"✗ 設定エラー:\n{e}")
 MODEL_NAME     = YOLO_MODEL                                   # 表示・ログ用
-REID_MODEL     = os.path.splitext(_reid_hefs[0])[0]
+REID_MODEL     = os.path.splitext(os.path.basename(REID_HEF_PATH))[0]
 print(f"Hailo チップ: {HAILO_ARCH} / 検出: {YOLO_MODEL} / Re-ID: {REID_MODEL}")
 
 _mode_tag   = "replay_" if REPLAY_FILES else ""
@@ -275,6 +256,7 @@ counter = PassengerCounter(CounterConfig(
     exit_confirm_area_sec=EXIT_CONFIRM_AREA_SEC, exit_confirm_mid_sec=EXIT_CONFIRM_MID_SEC,
     stable_frames=STABLE_FRAMES, match_delay_sec=MATCH_DELAY_SEC,
     reid_match_thresh=REID_MATCH_THRESH, gallery_ttl_sec=GALLERY_TTL_SEC,
+    person_ttl_sec=CFG.tracking.person_ttl_sec, visible_margin_px=CFG.tracking.visible_margin_px,
 ))
 recent_events            = deque(maxlen=8)    # 画面・ブラウザ表示用
 track_history            = {}                 # 軌跡描画用（tracker_id ごと）
@@ -290,12 +272,22 @@ latest_frame = None
 frame_lock   = threading.Lock()
 flask_ready  = False
 server_url   = None
+video_viewers = 0                     # 映像ページ（/video_feed）を見ている数。0 なら描画しない
+viewers_lock  = threading.Lock()
+started_at    = time.time()
+
+# ヘルス監視用（docs/health_monitor_spec.md §3）。メインの処理は時刻と5秒ごとの縮小画像を置くだけ
+THUMB_SIZE        = (320, 180)
+THUMB_INTERVAL    = 5.0
+last_capture_time = None              # 最後にフレームを処理した時刻（実時間）
+thumb, thumb_time = None, 0.0
+health_monitor    = None
+session_info      = None              # セッションJSON の中身（終了時にヘルスの要約を足して書き直す）
 
 # ============================================================
 # 7.5 処理時間計測用変数
 # ============================================================
-TIMING_LOG_PATH = (os.path.join(LOG_DIR, "timing_log.csv") if not REPLAY_FILES
-                   else os.path.join(LOG_DIR, f"timing_replay_{SESSION_TAG}.csv"))
+TIMING_LOG_PATH = os.path.join(LOG_DIR, f"timing_{_mode_tag}{SESSION_TAG}.csv")   # セッションごと（比べるため）
 timing_det      = deque(maxlen=300)   # 検出 (ms)
 timing_trk      = deque(maxlen=300)   # 追跡+Re-ID (ms)
 timing_zone     = deque(maxlen=300)   # ゾーン判定+描画 (ms)
@@ -308,7 +300,7 @@ def init_timing_log():
     if os.path.dirname(TIMING_LOG_PATH):
         os.makedirs(os.path.dirname(TIMING_LOG_PATH), exist_ok=True)
     timing_file = open(TIMING_LOG_PATH, "w", encoding="utf-8")
-    timing_file.write("frame,det_ms,trk_reid_ms,zone_ms,total_ms,num_det,num_track,fps\n")
+    timing_file.write("frame,det_ms,trk_reid_ms,zone_ms,total_ms,num_det,num_track,fps,rec\n")
     timing_file.flush()
     print(f"✓ 処理時間ログ: {TIMING_LOG_PATH}")
 
@@ -366,9 +358,12 @@ def get_args():
     parser.add_argument("--proximity_thresh",   type=float, default=0.5)
     parser.add_argument("--appearance_thresh",  type=float, default=0.25)
     parser.add_argument("--mot20",              action="store_true", default=False)
-    return parser.parse_known_args()[0]
+    # コマンドラインは読まない（しきい値は config.toml の [botsort] で設定する）
+    return parser.parse_args([])
 
 bot_args               = get_args()
+for _k, _v in vars(CFG.botsort).items():                   # [botsort] のしきい値6つ
+    setattr(bot_args, _k, _v)
 bot_args.with_reid     = True                              # Hailo Re-ID（常時使用）
 bot_args.reid_hef_path = REID_HEF_PATH
 bot_args.track_buffer  = int(round(TRACK_BUFFER_SEC * 30))  # BoT-SORT は30fps換算のフレーム数で指定
@@ -619,7 +614,7 @@ def fmt_time(t):
 
 def init_event_log():
     """イベントログ（CSV）とセッション情報（JSON）を作成"""
-    global event_file, event_writer
+    global event_file, event_writer, session_info
     os.makedirs(LOG_DIR, exist_ok=True)
     event_file   = open(EVENT_LOG, "w", encoding="utf-8", newline="")
     event_writer = csv.DictWriter(event_file, fieldnames=EVENT_FIELDS)
@@ -645,16 +640,30 @@ def init_event_log():
         "event_log": os.path.basename(EVENT_LOG),
         "recording": ENABLE_RECORDING, "record_dir": RECORD_DIR,
         "record_segment_sec": RECORD_SEGMENT_SEC,
+        "config_mode": CFG.mode,
+        "config": CFG.values,          # 実際に使った最終値（モード・今回だけの変更を適用した後）
     }
-    with open(SESSION_LOG, "w", encoding="utf-8") as f:
-        json.dump(session, f, ensure_ascii=False, indent=2)
+    session_info = session
+    write_session_log()
     print(f"✓ イベントログ: {EVENT_LOG}")
+
+def write_session_log():
+    with open(SESSION_LOG, "w", encoding="utf-8") as f:
+        json.dump(session_info, f, ensure_ascii=False, indent=2)
 
 def close_event_log():
     global event_file
     if event_file:
         event_file.close()
         event_file = None
+    if session_info is not None:
+        session_info["ended_at"] = fmt_time(time.time())
+        session_info["frames"] = frame_count
+        session_info["counts"] = {"entry": counter.entry_count, "exit": counter.exit_count,
+                                  "current": counter.current_count}
+        if health_monitor is not None:
+            session_info["health"] = health_monitor.summary()   # 異常の始まり・終わり（後から確認用）
+        write_session_log()
 
 EVENT_ICON = {"entry": "🚪", "exit": "👋", "exit_cancel": "↩", "reappear": "🔁"}
 
@@ -718,14 +727,20 @@ def open_browser_when_ready():
     while not flask_ready:
         time.sleep(0.5)
     time.sleep(1.5)
-    print(f"🌐 ブラウザを自動起動: {server_url}")
+    url = f"{server_url}status"          # 開くのは状態ページ（軽い）。映像はそこのリンクから
+    opened = False
     try:
         import webbrowser
-        webbrowser.open(server_url)
-        print("✓ ブラウザを開きました")
-    except Exception as e:
-        print(f"⚠ ブラウザ自動起動失敗: {e}")
-        print(f"   手動でアクセス: {server_url}")
+        opened = webbrowser.open(url)    # VSCode のターミナルなら手元の PC のブラウザで開く
+    except Exception:
+        pass
+    if opened:
+        print(f"🌐 状態ページを開きました: {url}")
+    else:                                # 普通の ssh では Pi から PC のブラウザは開けない
+        print("=" * 60)
+        print("🌐 ブラウザを自動で開けませんでした。PC のブラウザで次を開いてください:")
+        print(f"     {url}")
+        print("=" * 60)
 
 # ============================================================
 # 16. Flask 設定
@@ -822,6 +837,7 @@ def index():
     <body>
         <div class="container">
             <h1>🚌 乗降客計数システム [計測版]</h1>
+            <div style="text-align:right"><a href="/status" style="color:#8cf">▶ 状態ページ（映像なし・軽い）</a></div>
             <div class="subtitle">YOLO11 + BoT-SORT with Re-ID on Raspberry Pi 5 + __HAILO_ARCH__</div>
             <img src="/video_feed" class="video" alt="リアルタイム映像">
             <div class="stats">
@@ -928,78 +944,146 @@ def timing_stats():
         'samples': str(len(timing_total)),
     })
 
+# ============================================================
+# 16.5 状態ページ（映像なし・軽い。docs/health_monitor_spec.md §6）
+# ============================================================
+def app_state():
+    """ヘルス監視に渡すメインの処理の状態"""
+    rec = recorder
+    return {
+        "last_frame_time": last_capture_time, "frames": frame_count, "fps": current_fps,
+        "thumb": thumb, "thumb_time": thumb_time,
+        "rec_enabled": ENABLE_RECORDING, "rec_active": bool(rec and rec.active),
+        "rec_saved": rec.recorded if rec else 0, "rec_dropped": rec.dropped if rec else 0,
+        "rec_file": rec.segments[-1] if rec and rec.segments else None, "record_dir": RECORD_DIR,
+    }
+
+@app.route('/status.json')
+def status_json():
+    from flask import jsonify
+    now = time.time()
+    if health_monitor is not None:
+        h = dict(health_monitor.snapshot)
+    else:                                   # ヘルス監視 OFF でも、カメラとカウントは出す
+        st = app_state()
+        h = {"frame_age_s": now - st["last_frame_time"] if st["last_frame_time"] else None,
+             "frames": st["frames"], "fps": st["fps"], "rec_enabled": st["rec_enabled"],
+             "rec_active": st["rec_active"], "rec_file": st["rec_file"],
+             "rec_saved": st["rec_saved"], "rec_dropped": st["rec_dropped"], "alerts": [], "history": []}
+    h.update({
+        "health_enabled": health_monitor is not None,
+        "mode": CFG.mode, "arch": HAILO_ARCH, "hostname": socket.gethostname(),
+        "uptime_s": now - started_at, "replay": bool(REPLAY_FILES),
+        "counts": {"entry": counter.entry_count, "exit": counter.exit_count, "current": counter.current_count},
+        "events": list(recent_events)[:5], "viewers": video_viewers,
+    })
+    return jsonify(h)
+
+@app.route('/status/thumb.jpg')
+def status_thumb():
+    img = thumb
+    if img is None:
+        return Response(status=204)
+    ok, jpeg = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+    return Response(jpeg.tobytes(), mimetype='image/jpeg', headers={"Cache-Control": "no-store"})
+
+@app.route('/status')
+def status_page():
+    return STATUS_HTML
+
+STATUS_HTML = """<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>状態 - 乗降カウンター</title>
+<style>
+ body{font-family:sans-serif;background:#111;color:#eee;margin:0;padding:12px}
+ .wrap{max-width:760px;margin:0 auto}
+ .top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+ .badge{display:inline-block;padding:6px 14px;border-radius:16px;font-weight:bold;font-size:1.2em}
+ .ok{background:#1b5e20}.warn{background:#8d6e00}.error{background:#b71c1c}
+ .meta{color:#aaa;margin:6px 0 12px}
+ table{border-collapse:collapse;width:100%}
+ td{padding:6px 8px;border-bottom:1px solid #333;vertical-align:top}
+ td:first-child{color:#aaa;white-space:nowrap;width:5em}
+ .alerts div{margin:4px 0;padding:6px 8px;border-radius:6px}
+ img{max-width:320px;width:100%;border:1px solid #444;display:block;margin-bottom:4px}
+ .big{font-size:1.6em;font-weight:bold}
+ .dim{color:#888}.red{color:#ff6b6b}.yellow{color:#ffd54f}
+ a{color:#8cf}
+</style></head><body><div class="wrap">
+<div class="top"><span id="badge" class="badge ok">● 読み込み中</span>
+ <a href="/">映像ページ（見ている間は少し重くなる）</a></div>
+<div class="meta" id="meta"></div>
+<div class="alerts" id="alerts"></div>
+<table>
+ <tr><td>カメラ</td><td><img id="thumb" alt="縮小画像（5秒ごと）"><span id="cam"></span></td></tr>
+ <tr><td>録画</td><td id="rec"></td></tr>
+ <tr><td>カウント</td><td><span class="big" id="counts"></span><div id="events" class="dim"></div></td></tr>
+ <tr><td>本体</td><td id="sys"></td></tr>
+ <tr><td>履歴</td><td id="hist" class="dim"></td></tr>
+</table>
+</div>
+<script>
+function f(v,n,u){return (v===null||v===undefined)?'-':(n===undefined?v:Number(v).toFixed(n))+(u||'')}
+function hms(s){s=Math.floor(s);return Math.floor(s/3600)+':'+String(Math.floor(s/60)%60).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
+let lastThumb=0;
+function update(){
+ fetch('/status.json').then(r=>r.json()).then(d=>{
+  const lv=d.alerts.some(a=>a.level==='error')?'error':(d.alerts.length?'warn':'ok');
+  const b=document.getElementById('badge');
+  b.className='badge '+lv; b.textContent={ok:'● 正常',warn:'▲ 注意',error:'✖ 異常'}[lv];
+  document.getElementById('meta').textContent=`${d.hostname} / モード: ${d.mode} / ${d.arch} / 起動から ${hms(d.uptime_s)}`+(d.replay?' / 再生中':'')+(d.health_enabled?'':' / ヘルス監視: OFF');
+  document.getElementById('alerts').innerHTML=d.alerts.map(a=>`<div class="${a.level}">${a.level==='error'?'✖':'▲'} ${a.label}（${a.since} から）</div>`).join('');
+  const age=d.frame_age_s, ageCls=(age===null||age>=3)?'red':'';
+  document.getElementById('cam').innerHTML=`最後のフレーム: <span class="${ageCls}">${f(age,1,'秒前')}</span> ／ FPS: ${f(d.fps,1)} ／ 総フレーム: ${d.frames}`
+   +(d.brightness!==undefined?`<br>明るさ: ${f(d.brightness,0)} ／ 固まり: ${d.frozen_s>0?f(d.frozen_s,0,'秒'):'なし'}`:'');
+  const tot=(d.rec_saved||0)+(d.rec_dropped||0);
+  document.getElementById('rec').innerHTML=!d.rec_enabled?'<span class="dim">OFF</span>':
+   `${d.rec_active?'<b>● 録画中</b>':'<span class="red">✖ 停止</span>'} ${d.rec_file||''}<br>保存 ${d.rec_saved} / 保存できず ${d.rec_dropped}`+(tot?` (${(100*d.rec_dropped/tot).toFixed(1)}%)`:'')
+   +(d.disk_free_gb!==undefined?` ／ 空き ${f(d.disk_free_gb,1,'GB')}`:'');
+  document.getElementById('counts').textContent=`乗車 ${d.counts.entry} / 降車 ${d.counts.exit} / 在車 ${d.counts.current}`;
+  document.getElementById('events').innerHTML=d.events.join('<br>');
+  document.getElementById('sys').innerHTML=!d.health_enabled?'<span class="dim">ヘルス監視 OFF</span>':
+   `温度 ${f(d.temp_c,1,'℃')} ／ CPU ${f(d.cpu_pct,0,'%')}（最大コア ${f(d.cpu_max_core_pct,0,'%')}） ／ 電源 ${f(d.ext5v_v,2,'V')} ／ throttled ${d.throttled_hex||'-'}`
+   +(d.viewers?`<br><span class="yellow">映像ページを ${d.viewers} 人が見ています（その間は少し重くなります）</span>`:'');
+  document.getElementById('hist').innerHTML=(d.history||[]).slice().reverse().map(a=>`${a.start} ${a.code}（${a.seconds}秒）`).join('<br>')||'なし';
+  if(Date.now()-lastThumb>5000){document.getElementById('thumb').src='/status/thumb.jpg?'+Date.now();lastThumb=Date.now();}
+ }).catch(e=>{const b=document.getElementById('badge');b.className='badge error';b.textContent='✖ Pi に接続できません';});
+}
+update(); setInterval(update,2000);
+</script></body></html>"""
+
 @app.route('/video_feed')
 def video_feed():
     def generate():
-        while True:
-            with frame_lock:
-                if latest_frame is not None:
-                    ret, jpeg = cv2.imencode(
-                        '.jpg', latest_frame,
-                        [int(cv2.IMWRITE_JPEG_QUALITY), 75]
-                    )
+        global video_viewers
+        with viewers_lock:
+            video_viewers += 1            # 見ている人がいる間だけ描画する
+        try:
+            sent = None
+            while True:
+                with frame_lock:
+                    frame = latest_frame  # 毎回新しいコピーなので、参照だけ取ればよい
+                if frame is not None and frame is not sent:
+                    # JPEG 圧縮はロックの外で（メインの処理を待たせない）
+                    ret, jpeg = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                     if ret:
                         yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n'
                                + jpeg.tobytes() + b'\r\n')
-            time.sleep(0.05)
+                    sent = frame
+                time.sleep(0.05)
+        finally:
+            with viewers_lock:
+                video_viewers -= 1
+            if video_viewers == 0:
+                with frame_lock:
+                    globals()["latest_frame"] = None   # 次に開いたとき古い画面を出さない
     return Response(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
 
 # ============================================================
 # 17. メイン処理 (処理時間計測付き)
 # ============================================================
-def process_frame(frame, timestamp=None):
-    """frame: BGR フレーム / timestamp: 再生モードでは録画した時刻（ライブでは None）"""
-    global latest_frame, frame_count
-
-    frame_count += 1
-    h, w = frame.shape[:2]
-    current_time = time.time() if timestamp is None else timestamp
-    calculate_fps()
-
-    # ── 録画（描画する前の映像を保存。時刻は判定と同じ current_time） ──
-    if recorder is not None:
-        recorder.push(frame, current_time, frame_count)
-
-    # ── [計測] フレーム全体の開始 ───────────────────────────
-    t_frame_start = time.perf_counter()
-
-    # ── [計測] YOLO 推論（Hailo） ──────────────────────────────
-    t0 = time.perf_counter()
-    boxes, scores = model.predict(frame)
-    t1 = time.perf_counter()
-
-    if len(boxes) > 0:
-        detections = np.column_stack((boxes, scores))
-    else:
-        detections = np.empty((0, 5), dtype=np.float32)
-    num_det = len(detections)
-
-    # ── [計測] トラッキング実行 (Re-ID含む) ─────────────────
-    t2 = time.perf_counter()
-    try:
-        online_targets = tracker.update(detections, frame)
-    except Exception as e:
-        print(f"Tracker error: {e}")
-        online_targets = []
-    t3 = time.perf_counter()
-    num_track = len(online_targets)
-
-    # ── [計測] ゾーン判定+描画 開始 ─────────────────────────
-    t4 = time.perf_counter()
-
-    # ── 乗降判定（counting.py） ─────────────────────────────
-    observations = []
-    for t in online_targets:
-        x1, y1, w_box, h_box = map(int, t.tlwh)
-        observations.append(TrackObs(
-            tracker_id=t.track_id, box=(x1, y1, x1 + w_box, y1 + h_box),
-            smooth_feat=getattr(t, "smooth_feat", None),
-            curr_feat=getattr(t, "curr_feat", None)))
-    for ev in counter.update(current_time, w, h, observations, frame=frame):
-        handle_event(ev)
-    g = counter.last_geometry
-
-    # ── 軌跡履歴（描画用） ──────────────────────────────────
+def update_track_history(observations):
+    """軌跡の記録（描画しないときも続ける。映像を開いた直後から軌跡が出るように）"""
     current_tids = set()
     for ob in observations:
         current_tids.add(ob.tracker_id)
@@ -1010,6 +1094,11 @@ def process_frame(frame, timestamp=None):
     for tid in list(track_history.keys()):
         if tid not in current_tids and frame_count - track_history[tid][-1]["frame"] > 60:
             del track_history[tid]
+
+
+def draw_frame(frame, g, observations, current_time, h):
+    """軌跡・ゾーン・人物・FPS をフレームに描く（映像を見ている人がいるときだけ呼ぶ）"""
+    current_tids = {ob.tracker_id for ob in observations}
     for tid in current_tids:
         trail = track_history[tid]
         for i in range(1, len(trail)):
@@ -1068,6 +1157,70 @@ def process_frame(frame, timestamp=None):
     #     cv2.putText(frame, "REC", (52, 180),
     #                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
 
+
+def process_frame(frame, timestamp=None):
+    """frame: BGR フレーム / timestamp: 再生モードでは録画した時刻（ライブでは None）"""
+    global latest_frame, frame_count, last_capture_time, thumb, thumb_time
+
+    frame_count += 1
+    last_capture_time = time.time()
+    h, w = frame.shape[:2]
+    current_time = time.time() if timestamp is None else timestamp
+    calculate_fps()
+
+    # ── 録画（描画する前の映像を保存。時刻は判定と同じ current_time） ──
+    if recorder is not None:
+        recorder.push(frame, current_time, frame_count)
+
+    # ── ヘルス監視用の縮小画像（描画する前の映像。5秒に1回だけ） ──
+    if last_capture_time - thumb_time >= THUMB_INTERVAL:
+        thumb, thumb_time = cv2.resize(frame, THUMB_SIZE, interpolation=cv2.INTER_AREA), last_capture_time
+
+    # ── [計測] フレーム全体の開始 ───────────────────────────
+    t_frame_start = time.perf_counter()
+
+    # ── [計測] YOLO 推論（Hailo） ──────────────────────────────
+    t0 = time.perf_counter()
+    boxes, scores = model.predict(frame)
+    t1 = time.perf_counter()
+
+    if len(boxes) > 0:
+        detections = np.column_stack((boxes, scores))
+    else:
+        detections = np.empty((0, 5), dtype=np.float32)
+    num_det = len(detections)
+
+    # ── [計測] トラッキング実行 (Re-ID含む) ─────────────────
+    t2 = time.perf_counter()
+    try:
+        online_targets = tracker.update(detections, frame)
+    except Exception as e:
+        print(f"Tracker error: {e}")
+        online_targets = []
+    t3 = time.perf_counter()
+    num_track = len(online_targets)
+
+    # ── [計測] ゾーン判定+描画 開始 ─────────────────────────
+    t4 = time.perf_counter()
+
+    # ── 乗降判定（counting.py） ─────────────────────────────
+    observations = []
+    for t in online_targets:
+        x1, y1, w_box, h_box = map(int, t.tlwh)
+        observations.append(TrackObs(
+            tracker_id=t.track_id, box=(x1, y1, x1 + w_box, y1 + h_box),
+            smooth_feat=getattr(t, "smooth_feat", None),
+            curr_feat=getattr(t, "curr_feat", None)))
+    for ev in counter.update(current_time, w, h, observations, frame=frame):
+        handle_event(ev)
+    g = counter.last_geometry
+
+    # ── 描画（映像を見ている人がいるときだけ。見ていなければ web配信 OFF と同じ重さ） ──
+    update_track_history(observations)
+    drawing = video_viewers > 0
+    if drawing:
+        draw_frame(frame, g, observations, current_time, h)
+
     # ── [計測] ゾーン判定+描画 終了 ─────────────────────────
     t5 = time.perf_counter()
 
@@ -1086,7 +1239,8 @@ def process_frame(frame, timestamp=None):
     if timing_file:
         timing_file.write(
             f"{frame_count},{ms_det:.2f},{ms_trk:.2f},{ms_zone:.2f},"
-            f"{ms_total:.2f},{num_det},{num_track},{current_fps:.1f}\n"
+            f"{ms_total:.2f},{num_det},{num_track},{current_fps:.1f},"
+            f"{int(recorder is not None and recorder.active)}\n"
         )
         if frame_count % 30 == 0:
             timing_file.flush()
@@ -1103,6 +1257,9 @@ def process_frame(frame, timestamp=None):
               f"判定: {avg_zone:.1f}ms | "
               f"合計: {avg_total:.1f}ms | "
               f"FPS: {current_fps:.1f}")
+
+    if not drawing:
+        return
 
     # ── 処理時間をフレームにオーバーレイ表示 ─────────────────
     y_timing = h - 80
@@ -1170,7 +1327,7 @@ def print_summary():
     print(f"  イベントログ: {EVENT_LOG}")
     print(f"  総フレーム: {frame_count}")
     if OVERRIDES:
-        print(f"  上書きした設定: {OVERRIDES}")
+        print(f"  今回だけ変えた設定: {OVERRIDES}")
     if ENABLE_PHOTO_CAPTURE:
         photo_queue.join()   # 保存待ちの写真を書き終えてから集計
         print(f"  撮影枚数  : {photo_count}枚")
@@ -1189,22 +1346,17 @@ def print_summary():
 # 18. メイン実行
 # ============================================================
 def main():
-    global ENABLE_PHOTO_CAPTURE, flask_ready, server_url, recorder
+    global ENABLE_PHOTO_CAPTURE, flask_ready, server_url, recorder, health_monitor
 
     print("=" * 60)
     print("入退室カウンター [計測版]" + ("  ▶ 再生モード" if REPLAY_FILES else ""))
     print(f"(YOLO11 + BoT-SORT on Raspberry Pi 5 + {HAILO_ARCH})")
     print("=" * 60)
-    print(f"モデル: {MODEL_NAME}  CONF_THRESHOLD: {CONF_THRESHOLD}")
-    print("Re-ID機能: ON (常時)")
-    print(f"写真撮影機能: {'ON' if ENABLE_PHOTO_CAPTURE else 'OFF'}")
-    print(f"解像度: {TARGET_RESOLUTION[0]}x{TARGET_RESOLUTION[1]}")
-    print(f"ゾーン: door={DOOR_SIDE} {DOOR_RATIO:.0%} / 出口判定エリア {EXIT_AREA_RATIO:.0%}")
-    print(f"追跡保持: {TRACK_BUFFER_SEC}s (TRACKER_FPS={TRACKER_FPS})  "
-          f"乗車確定: {ENTRY_CONFIRM_SEC}s  降車確定: エリア {EXIT_CONFIRM_AREA_SEC}s / 途中 {EXIT_CONFIRM_MID_SEC}s")
+    print(f"モデル: {MODEL_NAME}  Re-ID: {REID_MODEL}（常時）")
+    print(f"写真撮影: {'ON' if ENABLE_PHOTO_CAPTURE else 'OFF'}  録画: {'ON' if ENABLE_RECORDING else 'OFF'}"
+          f"  web配信: {'ON' if WEB_STREAM else 'OFF'}")
     print(f"処理時間ログ: {TIMING_LOG_PATH}")
-    if OVERRIDES:
-        print(f"上書きした設定: {OVERRIDES}")
+    config_loader.print_loaded(CFG, HAILO_ARCH)
     if REPLAY_FILES:
         print("再生するファイル:")
         for f in REPLAY_FILES:
@@ -1225,19 +1377,30 @@ def main():
                             RECORD_SEGMENT_SEC, RECORD_MIN_FREE_GB, RECORD_QUEUE_SIZE)
         recorder.start()
 
-    local_ip   = get_local_ip()
-    server_url = f"http://{local_ip}:8080/"
+    # ヘルス監視（電源・温度・CPU・カメラ・録画。再生モードではしない）
+    if CFG.health.enable and not REPLAY_FILES:
+        from health import HealthMonitor
+        health_monitor = HealthMonitor(
+            app_state, interval_sec=CFG.health.interval_sec,
+            log_path=os.path.join(LOG_DIR, f"health_{SESSION_TAG}.csv") if CFG.health.log else None,
+            log_pi_power=CFG.health.log_pi_power, min_free_gb=RECORD_MIN_FREE_GB)
+        health_monitor.start()
 
-    flask_thread = threading.Thread(
-        target=lambda: app.run(host="0.0.0.0", port=8080, threaded=True, debug=False),
-        daemon=True
-    )
-    flask_thread.start()
-    time.sleep(1.0)
-    flask_ready = True
+    if WEB_STREAM:
+        local_ip   = get_local_ip()
+        server_url = f"http://{local_ip}:8080/"
 
-    browser_thread = threading.Thread(target=open_browser_when_ready, daemon=True)
-    browser_thread.start()
+        flask_thread = threading.Thread(
+            target=lambda: app.run(host="0.0.0.0", port=8080, threaded=True, debug=False),
+            daemon=True
+        )
+        flask_thread.start()
+        time.sleep(1.0)
+        flask_ready = True
+
+    if OPEN_BROWSER:
+        browser_thread = threading.Thread(target=open_browser_when_ready, daemon=True)
+        browser_thread.start()
 
     # カメラ起動（再生モードでは使わない）
     picam2 = None if REPLAY_FILES else init_camera()
@@ -1247,11 +1410,16 @@ def main():
 
     print("=" * 60)
     print(f"✓ システム起動完了")
-    print(f"✓ アクセスURL: {server_url}")
+    if WEB_STREAM:
+        print(f"✓ アクセスURL: {server_url}")
+        print(f"✓ 状態ページ: {server_url}status（映像なし・軽い。普段の確認はこちら）")
+    else:
+        print("✓ web配信: OFF（映像は出しません。結果は events.csv に記録）")
     print("=" * 60)
     print("操作方法:")
     print("  Ctrl+C : プログラム終了 (サマリー表示)")
-    print("  ブラウザ: リアルタイム映像と統計・処理時間表示")
+    if WEB_STREAM:
+        print("  ブラウザ: リアルタイム映像と統計・処理時間表示")
     print("=" * 60)
 
     try:
@@ -1283,6 +1451,12 @@ def main():
         close_timing_log()
 
     finally:
+        if health_monitor is not None:      # 録画を止める前に止める（録画停止を異常と数えない）
+            health_monitor.stop()
+            hist = health_monitor.history
+            print(f"  ヘルス: 異常 {len(hist)}件 / 最高温度 {health_monitor.max_temp}℃")
+            for a in hist:
+                print(f"    {a['start']} {a['code']}（{a['seconds']}秒）")
         if recorder is not None:
             print("録画を終了しています（保存待ちのフレームを書き込み中）...")
             recorder.stop()
