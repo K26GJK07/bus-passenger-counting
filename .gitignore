@@ -15,3 +15,7 @@ data/
 # 比較用の大きいモデルは ./setup.sh --models で取得する（git 管理外）
 models/*/yolov11m.hef
 models/*/yolov11l.hef
+
+# 設定ファイルは Pi ごとに持つ（git 管理外。無ければ起動時にテンプレから作られる）
+config.toml
+config.toml.tmp
