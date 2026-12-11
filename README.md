@@ -50,7 +50,7 @@ YOLO11（人物検出）+ BoT-SORT（追跡）+ Re-ID（同一人物の照合）
    - デバイス: Raspberry Pi 5
    - OS: **Raspberry Pi OS (Legacy, 64-bit)** ← 中身が bookworm。新しい方（trixie）は選ばない
 2. 書き込み前の「設定を編集する」で以下を入れる
-   - ホスト名: **他の Pi と重ならない名前**（例: `master2`。研究室の 1 台目は `master`）
+   - ホスト名: **他の Pi と重ならない名前**（例: `buscount2`。研究室の Pi は `buscount` と `master` を使用中）
    - ユーザー名・パスワード（ユーザー名は `yaslab` にそろえておくと楽）
    - Wi-Fi
    - SSH を有効にする
@@ -247,6 +247,15 @@ python3 counter_record.py
 - 最初に `Hailo チップ: hailo8l / 検出: yolov11n / Re-ID: repvgg_a0_person_reid_512` のように、使うチップとモデルが表示される
 - `Running on http://192.168.11.XX:8080` と出るので、同じネットワークの PC のブラウザでその URL を開くと、映像とカウントが見られる
 - 終了は **Ctrl+C**（Ctrl+Z は使わない。Hailo を使ったまま止まり、次に起動できなくなる）
+- 初回は設定ファイル `config.toml` が自動で作られる（この Pi 専用。git には入らない）
+
+設定（モデル・ドアの位置・モードなど）を変えるときは、設定画面を開く:
+
+```bash
+python3 counter_record.py --configure
+```
+
+↑↓ で項目を選び、←→ で値を変え、Enter で「保存して起動」などを選ぶ（Tab でページ切替、q で終了）。
 
 ここまでできたらセットアップ完了。
 
@@ -256,12 +265,45 @@ python3 counter_record.py
 ## 実行
 
 ```bash
-python3 counter_record.py                                  # ライブ（カメラ）
-python3 counter_record.py --replay data/recordings/rec_*.mp4  # 録画を再生して判定
-python3 counter_record.py --replay ... --set REID_MATCH_THRESH=0.8  # 設定を変えて再生
+python3 counter_record.py              # ライブ（config.toml の設定ですぐ起動）
+python3 counter_record.py --configure  # 設定画面（保存・今回だけ変えて起動・録画を選んで再生）
+```
+
+### 実証実験など、ケーブルを抜いても動かし続けたいとき（`start.sh`）
+
+```bash
+cd ~/bus-passenger-counting
+./start.sh          # tmux の中で設定画面を開く → モードを選んで「保存して起動」
+./start.sh --now    # 設定画面を飛ばして、保存してある設定ですぐ起動
+```
+
+- tmux の中で動くので、**起動したらそのままケーブルを抜いてよい**（PC を閉じても続く。Pi の電源がある限り）
+- つなぎ直して **もう一度 `./start.sh`** を打つと、動いている画面に戻る（2つ目は起動しない）
+- 止めるときは、画面に戻って **Ctrl+C** → 最終統計を読んだら Enter（tmux も閉じる）
+- 上に流れた表示を見る: **マウスホイール**（または `Ctrl+b` → `[` のあと ↑↓ / PageUp）、`q` で戻る
+- 画面の文字をドラッグしてコピーするときは **Shift を押しながら**（VSCode では Alt の場合も）
+- 初回だけ `sudo apt install tmux` が必要（インターネットにつながっている所で）
+
+設定は `config.toml`（Pi ごと・git 管理外）にあり、設定画面で変えるのが基本。
+項目の説明は `docs/config_spec.md`。モード（normal / field_trial / production）で web配信・録画などをまとめて切り替えられる。
+
+スクリプトで何通りも試すとき用（普段は設定画面で十分）:
+
+```bash
+python3 counter_record.py --replay data/recordings/rec_*.mp4 --set tracking.reid_match_thresh=0.8
 ```
 
 ブラウザで表示される URL を開くと映像とカウントが見られる。終了は Ctrl+C（Ctrl+Z は使わない）。
+
+普段の確認は **状態ページ `http://<Pi の IP>:8080/status`**（映像なし・軽い）で行う。
+カメラから映像が来ているか・録画が続いているか・カウント・温度・電源を表示し、異常があれば赤や黄色になる
+（`docs/health_monitor_spec.md`）。映像ページは見ている間だけ描画するので、開いていなければ処理は重くならない。
+
+録画の負荷など、セッション同士の処理の重さを比べる:
+
+```bash
+python3 tools/compare_sessions.py --last 2     # 新しい順に2つのセッションを比べる
+```
 
 起動時に `Hailo チップ: hailo8l / 検出: yolov11n / Re-ID: repvgg_a0_person_reid_512` のように、使うチップとモデルが表示される。
 
@@ -277,6 +319,9 @@ scp yaslab@<元の Pi>:~/bus-passenger-counting/data/recordings/rec_XXXX.mp4 ~/b
 bus-passenger-counting/
 ├── counter_record.py   メイン
 ├── counting.py         乗降判定ロジック
+├── health.py           ヘルス監視（電源・温度・CPU・カメラ・録画）
+├── config/             設定（config.toml の読み込み・設定画面）
+├── config.toml         設定ファイル（Pi ごと・git 管理外。無ければ自動で作られる）
 ├── hailo_reid.py       Hailo 上の Re-ID
 ├── BoT-SORT/           追跡（改造版）
 ├── models/             Hailo 用モデル（.hef）。起動時にチップの種類を見て自動で選ぶ
@@ -284,11 +329,13 @@ bus-passenger-counting/
 │   ├── hailo8l/        AI HAT+ 13 TOPS 用（yolov11n/s, Re-ID 512 次元）
 │   └── imx500/         AI カメラ（IMX500）用 yolo11n（自前で変換したもの）
 ├── data/               実行時の出力（git 管理外）
-│   ├── logs/           イベント・セッション・処理時間のログ
+│   ├── logs/           イベント・セッション・処理時間・ヘルスのログ
 │   ├── recordings/     録画（mp4 + フレーム時刻 csv）
 │   └── entry_photos/   乗車時の写真
 ├── docs/               仕様メモ
+├── tools/              補助スクリプト（compare_sessions.py など）
 ├── old/                旧スクリプト
+├── start.sh            tmux の中で起動（ケーブルを抜いても動き続ける）
 ├── setup.sh            セットアップ
 └── requirements.txt    pip パッケージ
 ```
@@ -305,9 +352,8 @@ Hailo Model Zoo の公式コンパイル済みモデル（HailoRT 4.20 向け）
 | `hailo8l/yolov11n.hef`, `hailo8l/yolov11s.hef`, `hailo8l/repvgg_a0_person_reid_512.hef` | `https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/ModelZoo/Compiled/v2.14.0/hailo8l/` |
 
 - Hailo-8L 用の Re-ID は、公式には 512 次元版しかない（2048 次元版は Hailo-8 用のみ）。
-  特徴量が違うため、`REID_MATCH_THRESH` はチップごとに調整が必要
-- チップやモデルは起動時に指定もできる:
-  `python3 counter_record.py --set HAILO_ARCH=hailo8l --set YOLO_MODEL=yolov11s`
+  特徴量が違うため、`tracking.reid_match_thresh` と `botsort.appearance_thresh` はチップごとに調整が必要
+- 検出モデルは設定画面の「検出モデル」で選ぶ（チップは自動判定）
 
 ### 比較用の大きいモデル（yolov11m / yolov11l）
 
@@ -316,8 +362,9 @@ Hailo Model Zoo の公式コンパイル済みモデル（HailoRT 4.20 向け）
 ```bash
 ./setup.sh --models        # 接続中のチップ用（models/<チップ>/ に保存）
 ./setup.sh --models all    # hailo8 / hailo8l 両方
-python3 counter_record.py --set YOLO_MODEL=yolov11m
 ```
+
+取得したら、設定画面の「検出モデル」で yolov11m / yolov11l を選ぶ。
 
 ### IMX500（AI カメラ）用モデル
 
@@ -345,7 +392,7 @@ rpicam-hello --list-cameras
 ### `HEF format is not compatible with device`
 
 チップとモデルが合っていない（例: Hailo-8 用の .hef を Hailo-8L で読み込んだ）。
-通常は自動で選ばれるので、`--set HAILO_ARCH=...` で違うチップを指定していないか確認する。
+通常は自動で選ばれるので、`config.toml` の `[model] hailo_arch` で違うチップを指定していないか確認する（通常は `"auto"`）。
 
 ### `Temporary failure in name resolution`（インターネットにつながらない）
 
