@@ -1,0 +1,10 @@
+# 通信機構（comm）の中だけの設定。計数システムの .gitignore は変えない
+.venv/
+__pycache__/
+# 端末ごとの設定（見本は comm.conf.example）
+comm.conf
+comm.conf.tmp
+# 送信待ちの箱（outbox_*.db）
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,52 @@
+# 通信機構（sender.py）の設定ファイルの例。
+# comm.conf という名前でコピーし、sender.py と同じフォルダに置く。
+#   cp comm.conf.example comm.conf
+# コマンドの引数を付けると、そちらが優先される（実験のときに一部だけ変えられる）。
+
+[sender]
+# 通信方式：mqtt または http
+method = mqtt
+
+# 送り先。IPアドレスではなく名前で書く（将来はサーバーのドメイン名）
+host = broker.emqx.io
+mqtt_port = 1883
+http_port = 5000
+# HTTPの送り先をURLで丸ごと指定するとき（空なら http://<host>:<http_port>/counts）
+http_url =
+
+# MQTTトピックの頭。受信側と同じにする。公開ブローカーでは他人と重ならない名前にする
+prefix = bus-dd122b3a
+
+# バス（または実験）の名前。通し番号はこの名前ごとに1から始まり、再起動しても続く
+run = bus1
+
+# 乗降客数の入力：dummy（ダミーを作る）または events（計数システムの出力を読む）
+source = dummy
+log_dir = ~/bus-passenger-counting/data/logs
+# dummy のとき：作る間隔（秒）と件数（空なら無制限）
+interval = 5
+total =
+
+# 送信待ちの箱（outbox_*.db）を置くフォルダ（空なら sender.py と同じフォルダ）
+data_dir =
+
+# 再送：yes（本研究の通信機構）／ no（比較用：再送なし）
+retry = yes
+# 1回目の再送までの待ち時間（秒）。再送のたびに2倍にし、resend_max で止める
+resend_timeout = 10
+resend_max = 300
+# MQTTのキープアライブ（秒）。短いほど圏外に早く気づくが、通信量が増える
+keepalive = 15
+# MQTTで確認応答が戻ってから、確認応答待ちの残りを再送するまで待つ秒数
+ack_grace = 3
+# 通信：wifi（Pi の普段の経路のまま）または lte（sender.py の送信だけ LTE を通す）
+network = wifi
+# LTE の出口の名前
+lte_if = wwan0
+# 計数システムの出力（source = events）のまとめ方：event（1人ずつ送る）または gap（停留所ごとにまとめる）
+group = event
+# gap のとき：前の人から何秒あいたら別の停留所とみなすか／1つのまとまりの最長（秒）
+group_gap = 30
+group_max = 300
+# 電源を入れたとき自動で動くか：yes / no（自動起動の登録 install_service.sh は1回だけ必要）
+autostart = yes
