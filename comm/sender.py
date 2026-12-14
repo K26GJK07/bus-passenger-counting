@@ -75,6 +75,7 @@ RESEND_TIMEOUT = 10   # 送ってから何秒確認応答が来なければ送�
 RESEND_MAX = 300      # 待ち時間の上限（秒）。再送のたびに待ち時間を2倍にし、ここで止める
 BATCH = 50            # 1回のループで送る最大件数
 HTTP_TIMEOUT = 5      # HTTPの返事を待つ秒数
+MQTT_USER = MQTT_PASSWORD = HTTP_TOKEN = ""   # 受信側のパスワードと合言葉（comm.conf で設定する）
 NET_IF = None         # 送信に使う出口。None なら OS の経路のまま（Wi-Fi）。"wwan0" なら LTE だけを通す
 SO_BINDTODEVICE = getattr(socket, "SO_BINDTODEVICE", 25)   # Linux の値（Windows にはない）
 KEEPALIVE = 15        # MQTTのキープアライブ（秒）。切断に気づくまでの時間に効く（標準は60秒）
@@ -384,6 +385,8 @@ class MqttSender:
     def __init__(self, outbox, retry):
         self.outbox, self.retry = outbox, retry
         self.client = BoundMqttClient(mqtt.CallbackAPIVersion.VERSION2, client_id=CLIENT_ID)
+        if MQTT_USER:
+            self.client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
         self.client.on_connect = self.on_connect
         self.client.on_disconnect = self.on_disconnect
         self.client.on_message = self.on_message
@@ -392,6 +395,9 @@ class MqttSender:
         self.client.loop_start()   # 切れても自動で再接続する
 
     def on_connect(self, c, u, flags, reason_code, props):
+        if reason_code.is_failure:   # パスワードが違うなど。paho が間をあけてつなぎ直す
+            print(f"[{now_iso()}] ブローカーに断られた: {reason_code}", flush=True)
+            return
         try:   # 実際に使っている出口を表示する（Wi-Fi か LTE か）
             local = c.socket().getsockname()[0]
             via = f"{iface_of_ip(local)}（{local}）"
@@ -441,6 +447,8 @@ class HttpSender:
         self.session = requests.Session()
         self.session.mount("http://", BoundAdapter())
         self.session.mount("https://", BoundAdapter())
+        if HTTP_TOKEN:
+            self.session.headers["Authorization"] = f"Bearer {HTTP_TOKEN}"
 
     def send(self):
         rows = self.outbox.due(self.retry)
@@ -454,6 +462,8 @@ class HttpSender:
                 self.outbox.mark_acked(row[0])
         try:
             r = self.session.post(HTTP_URL, json=[to_msg(x) for x in rows], timeout=HTTP_TIMEOUT)
+            if r.status_code != 200:   # 401 なら合言葉が違う
+                print(f"[{now_iso()}] HTTP受信側に断られた: {r.status_code}", flush=True)
             if self.retry and r.status_code == 200:
                 for seq in r.json().get("acked", []):
                     self.outbox.mark_acked(seq)
@@ -565,6 +575,9 @@ DEFAULTS = {
     "http_port": str(HTTP_PORT),
     "http_url": "",          # 空なら http://<host>:<http_port>/counts
     "prefix": "bus/1",       # MQTTトピックの頭（受信側と同じにする）
+    "mqtt_user": "",         # ブローカーの名前とパスワード（空なら付けない）
+    "mqtt_password": "",
+    "http_token": "",        # HTTP受信側の合言葉（空なら付けない）
     "run": "test",           # 実験の名前。製品ではバスの名前（例：bus1）にして固定する
     "source": "dummy",       # dummy / events
     "group": "event",        # events のとき：event（1人ずつ）／ gap（停留所ごとにまとめる）
@@ -599,7 +612,7 @@ def load_settings(args):
     s = dict(DEFAULTS)
     conf = find_config(args.config)
     if conf:
-        cp = configparser.ConfigParser()
+        cp = configparser.ConfigParser(interpolation=None)   # パスワードに % があってもそのまま読む
         cp.read(conf, encoding="utf-8")
         if cp.has_section("sender"):
             for k, v in cp.items("sender"):
@@ -627,6 +640,7 @@ def load_settings(args):
 
 def main():
     global RUN, PC_HOST, MQTT_PORT, HTTP_URL, TOPIC_DATA, TOPIC_ACK, CLIENT_ID
+    global MQTT_USER, MQTT_PASSWORD, HTTP_TOKEN
     global RESEND_TIMEOUT, RESEND_MAX, KEEPALIVE, ACK_GRACE, NET_IF
     p = argparse.ArgumentParser()
     p.add_argument("method", nargs="?", choices=["mqtt", "http"],
@@ -662,6 +676,7 @@ def main():
         CLIENT_ID = s["prefix"].replace("/", "-") + "-bus"
     RESEND_TIMEOUT, RESEND_MAX = float(s["resend_timeout"]), float(s["resend_max"])
     KEEPALIVE = int(s["keepalive"])
+    MQTT_USER, MQTT_PASSWORD, HTTP_TOKEN = s["mqtt_user"], s["mqtt_password"], s["http_token"]
     NET_IF = s["lte_if"] if s["network"] == "lte" else None
     ACK_GRACE = float(s["ack_grace"])
     interval = float(s["interval"])

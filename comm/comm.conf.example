@@ -17,6 +17,12 @@ http_url =
 # MQTTトピックの頭。受信側と同じにする。公開ブローカーでは他人と重ならない名前にする
 prefix = bus-dd122b3a
 
+# 受信側のパスワードと合言葉（受信側の receiver.conf と同じもの。使わないなら空）
+# 本当の値は comm.conf にだけ書く。この見本や GitHub には書かない
+mqtt_user =
+mqtt_password =
+http_token =
+
 # バス（または実験）の名前。通し番号はこの名前ごとに1から始まり、再起動しても続く
 run = bus1
 

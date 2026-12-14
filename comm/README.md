@@ -64,6 +64,7 @@ bash install_service.sh
 | host | broker.emqx.io | 送り先。IP ではなく名前で書く |
 
 `prefix`（MQTT トピックの頭）は受信側と同じにする。setup.py では聞かないので `comm.conf` で直す。
+受信側がパスワードを求めるときは、`mqtt_user`、`mqtt_password`、`http_token` も `comm.conf` に書く（**git には入れない**）。
 
 ## ふだん使う命令
 
