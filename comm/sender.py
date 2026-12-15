@@ -134,6 +134,7 @@ def apply_settings(s):
     config.RUN = s["run"]
     config.PC_HOST, config.MQTT_PORT = s["host"], int(s["mqtt_port"])
     config.HTTP_URL = s["http_url"] or f"http://{config.PC_HOST}:{int(s['http_port'])}/counts"
+    config.PREFIX = s["prefix"]
     config.TOPIC_DATA, config.TOPIC_ACK = f"{s['prefix']}/counts", f"{s['prefix']}/ack"
     if s["prefix"] != "bus/1":   # 公開ブローカーでは client_id も他人と重ならないようにする
         config.CLIENT_ID = s["prefix"].replace("/", "-") + "-bus"

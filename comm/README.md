@@ -67,7 +67,8 @@ bash install_service.sh
 | run | bus1 | 名前。通し番号はこの名前ごとに1から始まる |
 | host | broker.emqx.io | 送り先。IP ではなく名前で書く |
 
-`prefix`（MQTT トピックの頭）は受信側と同じにする。setup.py では聞かないので `comm.conf` で直す。
+`prefix`（MQTT トピックの頭）は受信側と**1文字も違わず**同じにする（EC2 なら `bus/1`）。MQTT のときは setup.py でも聞かれる。
+違うとエラーは出ず、ただ1件も届かない。sender.py は、つながっているのに確認応答が来ないまま約20秒たつと ★ で知らせる。
 受信側がパスワードを求めるときは、`mqtt_user`、`mqtt_password`、`http_token` も `comm.conf` に書く（**git には入れない**）。
 
 ## ふだん使う命令

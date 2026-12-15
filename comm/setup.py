@@ -24,7 +24,7 @@ SERVICE = "bus-comm-sender"
 DEFAULTS = {"method": "mqtt", "host": "broker.emqx.io", "run": "test",
             "source": "dummy", "retry": "yes", "data_dir": "",
             "network": "wifi", "interval": "5", "group": "event", "group_gap": "30",
-            "autostart": "yes"}
+            "autostart": "yes", "prefix": "bus/1"}
 
 
 # ---- comm.conf を読む・書く（コメントを残すため、行ごとに扱う） ----
@@ -127,6 +127,14 @@ def host_ok(s):
     return re.fullmatch(r"[A-Za-z0-9.-]+", s) is not None
 
 
+def prefix_ok(s):
+    """MQTTトピックの頭。ワイルドカード（+ #）と $ は使えない。
+    前後に / を付けると空のレベルができてしまうので、それも禁止する。"""
+    if s.startswith("/") or s.endswith("/"):
+        return False
+    return re.fullmatch(r"[A-Za-z0-9_./-]+", s) is not None
+
+
 def used_meta(v):
     """この方式・実験名の outbox がすでにあれば、そこで使った設定（source・group）を返す。"""
     data_dir = os.path.expanduser(v.get("data_dir") or HERE)
@@ -194,6 +202,11 @@ def main():
                           "英数字と _ - だけ。通し番号はこの名前ごとに1から始まる")
     new["host"] = ask_text("送り先は？", cur["host"], host_ok,
                            "MQTT はブローカー、HTTP は受信側のサーバー。IP ではなく名前で書く")
+    if new["method"] == "mqtt":
+        # prefix がずれると、MQTTはエラーを出さずに1件も届かなくなる。必ず聞く
+        new["prefix"] = ask_text(
+            "MQTTトピックの頭（prefix）は？", cur["prefix"], prefix_ok,
+            "受信側 receiver.conf の prefix と同じにする。1文字でも違うと1件も届かない")
 
     # 同じ実験名で入力を変えると、sender.py が起動を止める（データが混ざらないように）ので、先に知らせる
     used = used_meta({**cur, **new})
@@ -204,7 +217,8 @@ def main():
             return 1
 
     print("\n---- この設定で保存します ----")
-    for k in ("method", "source", "group", "group_gap", "retry", "autostart", "network", "run", "host"):
+    for k in ("method", "source", "group", "group_gap", "retry", "autostart", "network",
+              "run", "host", "prefix"):
         if k not in new:
             continue
         mark = "" if new[k] == cur.get(k) else "  ← 変更"
@@ -214,6 +228,9 @@ def main():
         return 0
     save(set_values(lines, new))
     print(f"保存しました：{CONF}")
+    if new["method"] == "mqtt":
+        print(f"\n※ 受信側の receiver.conf も prefix = {new['prefix']} にすること。"
+              "違うとエラーは出ず、ただ1件も届かなくなります。")
     auto = new["autostart"] == "yes"
 
     if not service_installed():

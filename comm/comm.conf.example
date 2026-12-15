@@ -14,8 +14,10 @@ http_port = 5000
 # HTTPの送り先をURLで丸ごと指定するとき（空なら http://<host>:<http_port>/counts）
 http_url =
 
-# MQTTトピックの頭。受信側と同じにする。公開ブローカーでは他人と重ならない名前にする
-prefix = bus-dd122b3a
+# MQTTトピックの頭。受信側 receiver.conf の prefix と1文字でも違うと、1件も届かない（エラーも出ない）。
+# 自分のサーバー（EC2）なら bus/1。公開ブローカーを使うときだけ、他人と重ならない名前（例：bus-dd122b3a）に
+# 変え、受信側も同じ値にする
+prefix = bus/1
 
 # 受信側のパスワードと合言葉（受信側の receiver.conf と同じもの。使わないなら空）
 # 本当の値は comm.conf にだけ書く。この見本や GitHub には書かない

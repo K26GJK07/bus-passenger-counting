@@ -20,6 +20,7 @@ from datetime import datetime
 PC_HOST = "192.168.11.10"
 MQTT_PORT = 1883
 HTTP_URL = f"http://{PC_HOST}:5000/counts"
+PREFIX = "bus/1"      # MQTTトピックの頭。受信側 receiver.conf の prefix と同じにする
 TOPIC_DATA = "bus/1/counts"
 TOPIC_ACK = "bus/1/ack"
 CLIENT_ID = "bus1-pi"
@@ -32,6 +33,11 @@ ACK_GRACE = 3         # MQTTで確認応答が戻ってから、残りを再送�
 KEEPALIVE = 15        # MQTTのキープアライブ（秒）。切断に気づくまでの時間に効く（標準は60秒）
 BATCH = 50            # 1回のループで送る最大件数（comm.conf では変えられない）
 HTTP_TIMEOUT = 5      # HTTPの返事を待つ秒数（comm.conf では変えられない）
+# ブローカーに接続したまま、確認応答が1件も来ない状態が何秒続いたら知らせるか（設定ずれの検出）。
+# 件数では判断しない：圏外から戻った直後は未送信分を一度に送るので、まだ確認応答が
+# 戻る時間がないのに「届いていない」と誤って知らせてしまう。実際には
+# max(NO_ACK_WARN_SEC, RESEND_TIMEOUT × 2) 秒を使う（1回は再送して、それも来ないことを確かめる）
+NO_ACK_WARN_SEC = 20
 
 # ---- 受信側のパスワードと合言葉（comm.conf で設定する） ----
 MQTT_USER = MQTT_PASSWORD = HTTP_TOKEN = ""

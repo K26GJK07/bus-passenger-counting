@@ -99,6 +99,12 @@ class BoundAdapter(HTTPAdapter):
 class MqttSender:
     def __init__(self, outbox, retry):
         self.outbox, self.retry = outbox, retry
+        # 「つながっているのに確認応答が来ない」を見つけるための記録（この起動の間だけ）
+        self.sent_since_start = 0
+        self.first_send_mono = None  # つないでから最初に送った時刻（monotonic）。接続のたびに消す
+        self.ack_seen = False        # on_message（paho のスレッド）が立てる
+        self.warned_no_ack = False
+        self.recovered_logged = False
         self.client = BoundMqttClient(mqtt.CallbackAPIVersion.VERSION2,
                                       client_id=config.CLIENT_ID)
         if config.MQTT_USER:
@@ -120,6 +126,8 @@ class MqttSender:
         except (OSError, AttributeError):
             via = "?"
         print(f"[{now_iso()}] ブローカーに接続: {reason_code} 出口={via}", flush=True)
+        # 「確認応答が来ない」を測り直す。圏外の時間は数えない（数えると、戻った直後に誤って知らせる）
+        self.first_send_mono = None
         c.subscribe(config.TOPIC_ACK, qos=1)
         if self.retry and self.outbox.probe_now():
             # 再接続したら、まず一番古い1件をすぐ再送する。その確認応答が来たら残りも再送する
@@ -131,6 +139,8 @@ class MqttSender:
     def on_message(self, c, u, msg):   # 確認応答
         try:
             d = json.loads(msg.payload)
+            # 別の実験の確認応答でも、受信側がこのトピックにいることは分かる（下の警告の判定用）
+            self.ack_seen = True
             if d.get("run", "test") == config.RUN:   # 別の実験の確認応答は無視する
                 self.outbox.mark_acked(d["seq"])
                 # 受信側が動いている。RESEND_TIMEOUT 秒より前に送って確認応答が来ていないものは、
@@ -153,7 +163,49 @@ class MqttSender:
             self.outbox.mark_sent(row[0])
             if not self.retry:   # 再送なし：送ったら終わり（確認応答を待たない）
                 self.outbox.mark_acked(row[0])
+        if rows and self.first_send_mono is None:
+            self.first_send_mono = time.monotonic()
+        self.sent_since_start += len(rows)
+        self.warn_if_no_ack()
         return len(rows)
+
+    def warn_if_no_ack(self):
+        """ブローカーにつながったまま確認応答が1件も来ない状態が続いたら、一度だけ知らせる。
+
+        圏外ならこの関数までは来ない（send() の先頭で is_connected() が False になり、すぐ戻る）。
+        つまりここで確認応答が0件なら、通信ではなく設定の問題である可能性が高い。
+        いちばん多いのは、受信側の prefix がずれていて別のトピックを購読していること。
+        MQTTのトピックは完全一致で、しかも購読者が1人もいなくてもブローカーは PUBACK を返すので、
+        送信側からは「送れている」ように見えてしまい、放っておくと圏外と見分けがつかない。
+
+        件数だけで判断してはいけない。圏外から戻った直後は、たまっていた未送信のデータを
+        1回のループでまとめて送るので、何十件も送った直後になる。その時点ではまだ確認応答が
+        戻る時間がないので、件数だけを見ると、正しく届いているのに誤って知らせてしまう。
+        そこで、つないでから最初に送った時刻を覚えておき、そこから十分な時間
+        （再送のタイムアウトの2倍。1回は再送して、その確認応答も来ないと確かめてから）が
+        過ぎてもなお1件も来ないときだけ知らせる。
+        その時刻は接続のたびに消す（圏外だった時間を数えると、戻った直後に誤って知らせるため）。
+        時計は monotonic を使う。起動直後に NTP が時刻を飛ばしても誤らないようにするため。
+        """
+        if not self.retry or self.first_send_mono is None:
+            return
+        if self.ack_seen:
+            if self.warned_no_ack and not self.recovered_logged:   # さきほどの★を取り消す
+                self.recovered_logged = True
+                print(f"[{now_iso()}] 確認応答が来ました（さきほどの★は取り消します）"
+                      f"（未確認 {self.outbox.pending()} 件）", flush=True)
+            return
+        if self.warned_no_ack:
+            return
+        wait = max(config.NO_ACK_WARN_SEC, 2 * config.RESEND_TIMEOUT)
+        if time.monotonic() - self.first_send_mono < wait:
+            return
+        self.warned_no_ack = True
+        print(f"[{now_iso()}] ★ ブローカーには接続できているのに、確認応答が "
+              f"{wait:g} 秒のあいだ1件も来ていません（{self.sent_since_start} 件送信）。\n"
+              f"    送信側：{config.TOPIC_DATA} へ送信、{config.TOPIC_ACK} を購読（prefix = {config.PREFIX}）\n"
+              f"    受信側が別のトピックを見ていないか、receiver.conf の prefix を確かめてください。\n"
+              f"    受信側が動いていないだけなら、圏外と同じようにこのまま保存して待ちます。", flush=True)
 
 
 # ---- HTTPで送る ----
