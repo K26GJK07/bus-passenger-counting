@@ -12,7 +12,11 @@
 
 | ファイル | 役割 |
 |---|---|
-| `sender.py` | 送信側の本体。保存・送信・再送をすべて行う |
+| `sender.py` | 送信側の入口。設定を読み、送信のループを回す（動かすのはこれだけ） |
+| `config.py` | 設定値の置き場所。sender.py が起動時に書き込み、ほかはここから読む |
+| `outbox.py` | 一時保存・再送の決まり・確認応答の記録（MQTT と HTTP で共通） |
+| `senders.py` | 送信の部分だけ（MQTT / HTTP）と、出口（Wi-Fi / LTE）の切り替え |
+| `sources.py` | 乗降客数の入力：ダミー／計数システムの出力（events_*.csv） |
 | `setup.py` | 設定（人が動かす）。質問に答えると `comm.conf` を保存する |
 | `comm.conf.example` | 設定ファイルの見本 |
 | `install_service.sh` | 電源を入れたら自動で起動するように登録する |
