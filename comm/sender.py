@@ -77,6 +77,7 @@ DEFAULTS = {
     "retry": "yes",          # no にすると比較用の「再送なし」
     "interval": "5",         # ダミーを作る間隔（秒）
     "total": "",             # ダミーを作る件数（空なら無制限）
+    "msg_max": str(config.MSG_MAX),   # 1通（1リクエスト）に入れる件数。MQTT と HTTP で共通
     "resend_timeout": str(config.RESEND_TIMEOUT),
     "resend_max": str(config.RESEND_MAX),
     "keepalive": str(config.KEEPALIVE),
@@ -123,6 +124,8 @@ def load_settings(args):
         raise SystemExit("group は event か gap にしてください")
     if s["source"] not in ("dummy", "events"):
         raise SystemExit("source は dummy か events にしてください")
+    if not s["msg_max"].isdigit() or int(s["msg_max"]) < 1:
+        raise SystemExit("msg_max は1以上の整数にしてください（1なら1件ずつ送る）")
     return s, conf
 
 
@@ -138,6 +141,7 @@ def apply_settings(s):
     config.TOPIC_DATA, config.TOPIC_ACK = f"{s['prefix']}/counts", f"{s['prefix']}/ack"
     if s["prefix"] != "bus/1":   # 公開ブローカーでは client_id も他人と重ならないようにする
         config.CLIENT_ID = s["prefix"].replace("/", "-") + "-bus"
+    config.MSG_MAX = int(s["msg_max"])
     config.RESEND_TIMEOUT, config.RESEND_MAX = float(s["resend_timeout"]), float(s["resend_max"])
     config.KEEPALIVE = int(s["keepalive"])
     config.MQTT_USER, config.MQTT_PASSWORD = s["mqtt_user"], s["mqtt_password"]

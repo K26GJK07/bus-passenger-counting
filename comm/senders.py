@@ -27,6 +27,22 @@ def to_msg(row):
     return {"run": config.RUN, "seq": seq, "boarding": b, "alighting": a, "counted_at": t}
 
 
+def to_payload(chunk):
+    """1通（1リクエスト）に入れる中身。1件なら今までどおり単体、2件以上なら配列にする。
+    msg_max = 1 のときは、これまでと1バイトも変わらない形で送る。"""
+    return to_msg(chunk[0]) if len(chunk) == 1 else [to_msg(r) for r in chunk]
+
+
+def chunks(rows, size):
+    """rows を size 件ずつに分ける。MQTT と HTTP で同じ分け方を使うための共通処理。
+
+    これを2方式で共通にしないと、片方だけがヘッダーの大きさを何件かで分担することになり、
+    通信量の比較が「通信方式の差」ではなく「まとめ方の差」になってしまう。
+    """
+    size = max(1, size)
+    return [rows[i:i + size] for i in range(0, len(rows), size)]
+
+
 # ---- 送信に使う出口（Wi-Fi / LTE） ----
 # network = lte のとき、sender.py のソケットだけを LTE（wwan0）に縛り付ける（SO_BINDTODEVICE）。
 # Pi のほかの通信（アップデートなど）は今までどおり Wi-Fi を通るので、LTE の通信量を無駄に使わない。
@@ -142,7 +158,9 @@ class MqttSender:
             # 別の実験の確認応答でも、受信側がこのトピックにいることは分かる（下の警告の判定用）
             self.ack_seen = True
             if d.get("run", "test") == config.RUN:   # 別の実験の確認応答は無視する
-                self.outbox.mark_acked(d["seq"])
+                # seqs（まとめて確認）と seq（1件）の両方を受け付ける
+                for seq in d.get("seqs") or ([d["seq"]] if "seq" in d else []):
+                    self.outbox.mark_acked(seq)
                 # 受信側が動いている。RESEND_TIMEOUT 秒より前に送って確認応答が来ていないものは、
                 # ACK_GRACE 秒後に再送する（ブローカーが預かっていた分の確認応答が続けて来る
                 # ことがあるので、少し待ってから、まだ来ていないものだけ送る）
@@ -158,11 +176,12 @@ class MqttSender:
             return 0
         rows = self.outbox.due(self.retry)
         qos = 1 if self.retry else 0
-        for row in rows:
-            self.client.publish(config.TOPIC_DATA, json.dumps(to_msg(row)), qos=qos)
-            self.outbox.mark_sent(row[0])
-            if not self.retry:   # 再送なし：送ったら終わり（確認応答を待たない）
-                self.outbox.mark_acked(row[0])
+        for chunk in chunks(rows, config.MSG_MAX):
+            self.client.publish(config.TOPIC_DATA, json.dumps(to_payload(chunk)), qos=qos)
+            for row in chunk:
+                self.outbox.mark_sent(row[0])
+                if not self.retry:   # 再送なし：送ったら終わり（確認応答を待たない）
+                    self.outbox.mark_acked(row[0])
         if rows and self.first_send_mono is None:
             self.first_send_mono = time.monotonic()
         self.sent_since_start += len(rows)
@@ -222,25 +241,33 @@ class HttpSender:
         rows = self.outbox.due(self.retry)
         if not rows:
             return 0
-        t0 = time.time()
-        for row in rows:
-            self.outbox.mark_sent(row[0])
-        if not self.retry:   # 再送なし：送ったら終わり
-            for row in rows:
-                self.outbox.mark_acked(row[0])
-        try:
-            r = self.session.post(config.HTTP_URL, json=[to_msg(x) for x in rows],
-                                  timeout=config.HTTP_TIMEOUT)
-            if r.status_code != 200:   # 401 なら合言葉が違う
-                print(f"[{now_iso()}] HTTP受信側に断られた: {r.status_code}", flush=True)
-            if self.retry and r.status_code == 200:
-                for seq in r.json().get("acked", []):
-                    self.outbox.mark_acked(seq)
-                # 届くようになったので、前に送って失敗したデータを待ち時間なしで送り直す
-                # （HTTPは返事に確認応答が入っているので、MQTTのように待つ必要はない）
-                n = self.outbox.release(t0)
-                if n:
-                    print(f"[{now_iso()}] 通信が戻ったので {n} 件をすぐ再送する", flush=True)
-        except requests.RequestException as e:
-            print(f"[{now_iso()}] HTTP送信失敗: {type(e).__name__}")
-        return len(rows)
+        done = 0
+        # MQTT と同じ分け方で、1リクエストに msg_max 件ずつ入れる
+        for chunk in chunks(rows, config.MSG_MAX):
+            t0 = time.time()
+            for row in chunk:
+                self.outbox.mark_sent(row[0])
+            if not self.retry:   # 再送なし：送ったら終わり
+                for row in chunk:
+                    self.outbox.mark_acked(row[0])
+            try:
+                r = self.session.post(config.HTTP_URL, json=to_payload(chunk),
+                                      timeout=config.HTTP_TIMEOUT)
+                if r.status_code != 200:   # 401 なら合言葉が違う
+                    print(f"[{now_iso()}] HTTP受信側に断られた: {r.status_code}", flush=True)
+                if self.retry and r.status_code == 200:
+                    for seq in r.json().get("acked", []):
+                        self.outbox.mark_acked(seq)
+                    # 届くようになったので、前に送って失敗したデータを待ち時間なしで送り直す
+                    # （HTTPは返事に確認応答が入っているので、MQTTのように待つ必要はない）
+                    n = self.outbox.release(t0)
+                    if n:
+                        print(f"[{now_iso()}] 通信が戻ったので {n} 件をすぐ再送する", flush=True)
+            except requests.RequestException as e:
+                # 1つ失敗したら、このループでは残りも送らない（圏外のとき、タイムアウト待ちで
+                # 1秒のループが何十秒も止まってしまうため）。次のループでまた送る
+                print(f"[{now_iso()}] HTTP送信失敗: {type(e).__name__}"
+                      f"（残り {len(rows) - done - len(chunk)} 件は次のループで送ります）")
+                break
+            done += len(chunk)
+        return done
