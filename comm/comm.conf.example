@@ -7,8 +7,13 @@
 # 通信方式：mqtt または http
 method = mqtt
 
-# 送り先。IPアドレスではなく名前で書く（将来はサーバーのドメイン名）
-host = broker.emqx.io
+# 送り先。いまは EC2（自分の Mosquitto と受信プログラムを置いたサーバー）。
+# ここは空のままでは動かないので、comm.conf にコピーしたあと必ず書く。
+#   EC2 の IP を書く。サーバーを「停止 → 開始」すると IP が変わるので、そのたびに書き直す
+#   （再起動だけなら変わらない）。将来サーバーにドメイン名を付けたら、IP ではなく名前で書く。
+# 公開ブローカー（broker.emqx.io など）で試すときは、ここをその名前にし、
+# 受信側の receiver.conf の broker も同じ名前にする。さらに prefix を他人と重ならない名前に変える。
+host =
 mqtt_port = 1883
 http_port = 5000
 # HTTPの送り先をURLで丸ごと指定するとき（空なら http://<host>:<http_port>/counts）
@@ -19,9 +24,12 @@ http_url =
 # 変え、受信側も同じ値にする
 prefix = bus/1
 
-# 受信側のパスワードと合言葉（受信側の receiver.conf と同じもの。使わないなら空）
-# 本当の値は comm.conf にだけ書く。この見本や GitHub には書かない
-mqtt_user =
+# 受信側のパスワードと合言葉（受信側の receiver.conf と同じもの。使わないなら空）。
+# 本当の値は comm.conf にだけ書く。この見本や GitHub には書かない。
+# EC2 の Mosquitto は allow_anonymous false なので、mqtt_user と mqtt_password は必ず要る。
+# 空のままだと「ブローカーに断られた」が出続ける。
+# http_token も、空のままだと HTTP で送ったときに 401 で断られる。
+mqtt_user = bus
 mqtt_password =
 http_token =
 
@@ -57,8 +65,8 @@ ack_grace = 3
 network = wifi
 # LTE の出口の名前
 lte_if = wwan0
-# 計数システムの出力（source = events）のまとめ方：event（1人ずつ送る）または gap（停留所ごとにまとめる）
-group = event
+# 計数システムの出力（source = events）のまとめ方：gap（停留所ごとにまとめる。設計どおり）または event（1人ずつ送る。試験用）
+group = gap
 # gap のとき：前の人から何秒あいたら別の停留所とみなすか／1つのまとまりの最長（秒）
 group_gap = 30
 group_max = 300

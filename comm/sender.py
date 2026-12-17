@@ -1,45 +1,3 @@
-"""送信側（Raspberry Pi）：乗降客数に番号と時刻を付けて保存し、自動で送信・再送する。
-
-使い方（venvに入ってから）：
-  python sender.py mqtt                  # MQTTで送る（再送あり）
-  python sender.py http                  # HTTPで送る（再送あり）
-  python sender.py mqtt --no-retry       # 比較用：1回だけ送り、確認応答を待たない（再送なし）
-  python sender.py http --interval 2 --total 100   # 2秒ごとにダミーを作り、100件で生成をやめる
-  python sender.py mqtt --run kengai30s_1          # 実験の名前を付ける（実験ごとに変える）
-  python sender.py mqtt --source events --run bus_1   # ダミーではなく、カウントシステムの出力を送る
-  python sender.py mqtt --host test.mosquitto.org --prefix <受信側と同じ名前>   # 公開ブローカー経由
-  python sender.py --config comm.conf    # 設定ファイルだけで動かす（製品・自動起動用）
-
-ファイル構成（どれも同じフォルダに置く。sender.py だけを動かせばよい）：
-  sender.py   このファイル。設定の読み取り（comm.conf・コマンドの引数）と、送信のループ
-  config.py   設定値と共通処理。main() が起動時に一度だけ書き込む
-  outbox.py   送信待ちの箱：一時保存・重複の排除・再送の決まり（2方式で共通）
-  senders.py  送信の部分だけ：MqttSender / HttpSender と、出口（Wi-Fi / LTE）の切り替え
-  sources.py  乗降客数の入力：ダミー（dummy）／計数システムの出力（events）
-  一時保存・再送・重複の排除を送信から切り離してあるので、MQTTとHTTPを同じ条件で比べられる。
-
-設定ファイル（comm.conf、INI形式の [sender] セクション。例は comm.conf.example）：
-  - 探す順番：--config で指定したもの → 環境変数 BUS_COMM_CONFIG → sender.py と同じフォルダの comm.conf
-  - 優先順位：コマンドの引数 > 設定ファイル > 既定値
-  - 送り先は IP アドレスではなく名前（例：test.mosquitto.org、将来はサーバーのドメイン名）で書く。
-  - systemd で自動起動するときは install_service.sh を使う。
-
-実験の名前（--run）ごとに番号は1から始まり、受信側も名前ごとに重複を判定する。
-同じ名前で起動し直すと、前回の続き（未確認のデータの再送）から始まる。
-
---source events（カウントシステム bus-passenger-counting との接続）の詳しい決まりは sources.py を見る。
-
-仕組み：
-  1. 乗降客数（ダミーまたはカウントシステムの出力）を、送る前に SQLite（outbox_<方式>_<実験名>.db）に保存する（電源断対策）
-  2. 1秒ごとに、未送信のデータを番号順に送る
-  3. 確認応答が来ないときは、待っているうち一番古い1件だけを再送して様子を見る（プローブ）。
-     待ち時間は RESEND_TIMEOUT 秒から始め、再送するたびに2倍にし、RESEND_MAX 秒で止める
-     （受信側が長く止まっていても、重複の山を作らず、LTEの通信量を使いすぎないため）
-  4. 確認応答が来たら acked=1 にする。受信側が動いていると分かったので、
-     確認応答が来ていない残りも再送する（MQTTは ACK_GRACE 秒待ってから、HTTPはすぐ）
-  5. MQTTで再接続したときは、一番古い1件をすぐ再送する（その確認応答で4に進む）
-  6. 再起動したら、acked=0 のデータから自動で送り直す（2〜5のループがそのまま処理する）
-"""
 import argparse
 import configparser
 import os
@@ -68,7 +26,7 @@ DEFAULTS = {
     "http_token": "",        # HTTP受信側の合言葉（空なら付けない）
     "run": "test",           # 実験の名前。製品ではバスの名前（例：bus1）にして固定する
     "source": "dummy",       # dummy / events
-    "group": "event",        # events のとき：event（1人ずつ）／ gap（停留所ごとにまとめる）
+    "group": "gap",          # events のとき：gap（停留所ごとにまとめる。設計どおり）／ event（1人ずつ。試験用）
     "group_gap": "30",       # gap のとき：前の人から何秒あいたら別の停留所とみなすか
     "group_max": "300",      # gap のとき：1つのまとまりの最長（秒）
     "autostart": "yes",      # 電源を入れたとき（systemd から）自動で動くか。手で動かすときは関係ない
@@ -118,6 +76,10 @@ def load_settings(args):
         s["retry"] = "no"
     if s["method"] not in ("mqtt", "http"):
         raise SystemExit("通信方式（mqtt か http）を、引数か設定ファイルの method で指定してください")
+    if not s["host"]:
+        # 見本は空にしてある（EC2 の IP は変わるので書けない）。空のまま動かすと、送り先が
+        # ない状態でつなぎに行って分かりにくい失敗になるので、ここで止める
+        raise SystemExit("送り先（host）を comm.conf に書いてください（EC2 の IP など）")
     if s["network"] not in ("wifi", "lte"):
         raise SystemExit("network は wifi か lte にしてください")
     if s["group"] not in ("event", "gap"):
@@ -161,9 +123,9 @@ def main():
     p.add_argument("--no-dummy", action="store_true", help="ダミーを作らず、残っている分の送信だけ行う")
     p.add_argument("--run", help="実験の名前（実験ごとに変える。例：kengai30s_1）")
     p.add_argument("--source", choices=["dummy", "events"],
-                   help="dummy: ダミーを作る / events: カウントシステムの出力を送る")
-    p.add_argument("--log-dir", help="カウントシステムのログフォルダ（--source events のとき）")
-    p.add_argument("--host", help="送り先（MQTTブローカー／HTTP受信側）。例：test.mosquitto.org")
+                   help="dummy: ダミーを作る / events: 計数システムの出力を送る")
+    p.add_argument("--log-dir", help="計数システムのログフォルダ（--source events のとき）")
+    p.add_argument("--host", help="送り先（MQTTブローカー／HTTP受信側）。IP ではなく名前で書く")
     p.add_argument("--port", type=int, help="MQTTブローカーのポート")
     p.add_argument("--prefix", help="MQTTトピックの頭（受信側と同じにする）")
     p.add_argument("--service", action="store_true",

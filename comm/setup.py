@@ -1,14 +1,3 @@
-"""通信機構の設定（人が動かす）。質問に答えると comm.conf を保存する。
-
-使い方（sender.py と同じフォルダで）：
-  python3 setup.py
-
-- 質問ごとに今の値を [ ] で表示する。Enter だけ押すと今の値のまま。
-- 保存した comm.conf は、Pi が起動するとき sender.py（自動起動）がそのまま使う。
-- 最後に、送信側（bus-comm-sender）を起動し直して新しい設定を使うかを聞く。
-- comm.conf がまだなければ comm.conf.example から作る。コメントは消さず、値だけを書き換える。
-- 標準のモジュールだけを使うので、venv に入らなくても動く。
-"""
 import os
 import re
 import sqlite3
@@ -21,9 +10,9 @@ EXAMPLE = os.path.join(HERE, "comm.conf.example")
 SERVICE = "bus-comm-sender"
 
 # comm.conf に値がないときに使う値（sender.py の既定値と同じにする）
-DEFAULTS = {"method": "mqtt", "host": "broker.emqx.io", "run": "test",
+DEFAULTS = {"method": "mqtt", "host": "", "run": "test",
             "source": "dummy", "retry": "yes", "data_dir": "",
-            "network": "wifi", "interval": "5", "group": "event", "group_gap": "30",
+            "network": "wifi", "interval": "5", "group": "gap", "group_gap": "30",
             "autostart": "yes", "prefix": "bus/1"}
 
 
@@ -112,7 +101,12 @@ def ask_text(question, current, check=None, hint=""):
     while True:
         ans = input(f"入力 [今：{current}] > ").strip()
         if ans == "":
-            return current
+            if current:
+                return current
+            # 今の値がないときは「そのまま」にできないので、入力してもらう
+            # （これを許すと、host が空のままの comm.conf を保存できてしまう）
+            print("  まだ何も入っていません。入力してください")
+            continue
         if check is None or check(ans):
             return ans
         print("  使えない文字があります")
@@ -175,8 +169,8 @@ def main():
     new["source"] = choose("入力は？", [("dummy", "ダミー（決まった間隔で作る）"),
                                        ("events", "計数システムの出力")], cur["source"])
     if new["source"] == "events":
-        new["group"] = choose("まとめ方は？", [("event", "1人ずつ送る"),
-                                            ("gap", "停留所ごとにまとめて送る（人の間があいたら区切る）")],
+        new["group"] = choose("まとめ方は？", [("gap", "停留所ごとにまとめて送る（人の間があいたら区切る）"),
+                                            ("event", "1人ずつ送る（試験用）")],
                               cur["group"])
         if new["group"] == "gap":
             new["group_gap"] = ask_text("何秒あいたら、別の停留所とみなしますか？", cur["group_gap"],

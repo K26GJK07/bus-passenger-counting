@@ -1,18 +1,7 @@
-"""送信側の設定値と、どのモジュールからも使う小さな共通処理。
-
-ここの値は sender.py の main() が起動時に一度だけ書き込む（comm.conf とコマンドの引数から）。
-そのあとは変わらない。
-
-【重要】ほかのモジュールからの読み方
-  ○ import config          →  config.RESEND_TIMEOUT  のように「config. を付けて」読む
-  × from config import RESEND_TIMEOUT                 ← これは駄目
-
-  from ... import で取り込むと、その値は読み込んだ瞬間の値（下に書いてある既定値）で固定される。
-  main() があとから書き換えても反映されないので、comm.conf の設定が黙って効かなくなる。
-  config. を付けて読めば、使うたびに今の値を見に行くので、main() が設定した値が効く。
-
-  例外は now_iso だけ。これは書き換えない関数なので from config import now_iso でよい。
-"""
+# 【重要】ほかのファイルからは `import config` として `config.RESEND_TIMEOUT` のように読む。
+# `from config import RESEND_TIMEOUT` は駄目（読み込んだ瞬間の既定値で固定され、main() が
+# comm.conf から書き込んだ値が、エラーも出ずに効かなくなる）。例外は now_iso だけ。
+# 理由は 仕組み.md の「1.1 コードを直すときの決まり」を見る。
 import socket
 from datetime import datetime
 

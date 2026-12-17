@@ -1,13 +1,3 @@
-"""送信の部分だけ：MQTTで送る／HTTPで送る、と、送信に使う出口（Wi-Fi / LTE）。
-
-一時保存・再送・重複の排除は outbox.py に置いてあり、2つの方式で共通。
-ここが MQTT と HTTP で違う唯一の部分なので、同じ条件で2方式を比べられる
-（設計方針「通信方式に依存しない」）。
-
-どちらの送信クラスも次の2つだけを約束する：
-  __init__(outbox, retry)   送り先につなぐ準備をする
-  send()                   今送るべきデータを送り、送った件数を返す
-"""
 import json
 import socket
 import subprocess
@@ -164,7 +154,7 @@ class MqttSender:
                 # 受信側が動いている。RESEND_TIMEOUT 秒より前に送って確認応答が来ていないものは、
                 # ACK_GRACE 秒後に再送する（ブローカーが預かっていた分の確認応答が続けて来る
                 # ことがあるので、少し待ってから、まだ来ていないものだけ送る）
-                n = self.outbox.release(time.time() - config.RESEND_TIMEOUT, config.ACK_GRACE)
+                n = self.outbox.release(time.monotonic() - config.RESEND_TIMEOUT, config.ACK_GRACE)
                 if n:
                     print(f"[{now_iso()}] 確認応答が戻ったので、{n} 件を "
                           f"{config.ACK_GRACE:g} 秒後に再送する", flush=True)
@@ -191,20 +181,8 @@ class MqttSender:
     def warn_if_no_ack(self):
         """ブローカーにつながったまま確認応答が1件も来ない状態が続いたら、一度だけ知らせる。
 
-        圏外ならこの関数までは来ない（send() の先頭で is_connected() が False になり、すぐ戻る）。
-        つまりここで確認応答が0件なら、通信ではなく設定の問題である可能性が高い。
-        いちばん多いのは、受信側の prefix がずれていて別のトピックを購読していること。
-        MQTTのトピックは完全一致で、しかも購読者が1人もいなくてもブローカーは PUBACK を返すので、
-        送信側からは「送れている」ように見えてしまい、放っておくと圏外と見分けがつかない。
-
-        件数だけで判断してはいけない。圏外から戻った直後は、たまっていた未送信のデータを
-        1回のループでまとめて送るので、何十件も送った直後になる。その時点ではまだ確認応答が
-        戻る時間がないので、件数だけを見ると、正しく届いているのに誤って知らせてしまう。
-        そこで、つないでから最初に送った時刻を覚えておき、そこから十分な時間
-        （再送のタイムアウトの2倍。1回は再送して、その確認応答も来ないと確かめてから）が
-        過ぎてもなお1件も来ないときだけ知らせる。
-        その時刻は接続のたびに消す（圏外だった時間を数えると、戻った直後に誤って知らせるため）。
-        時計は monotonic を使う。起動直後に NTP が時刻を飛ばしても誤らないようにするため。
+        つながっているのに確認応答が0件なら、受信側の prefix のずれなど設定の問題の可能性が高い。
+        件数ではなく時間で判断する理由など、詳しくは 仕組み.md の「2.5 確認応答が来ないときの警告」を見る。
         """
         if not self.retry or self.first_send_mono is None:
             return
@@ -244,7 +222,7 @@ class HttpSender:
         done = 0
         # MQTT と同じ分け方で、1リクエストに msg_max 件ずつ入れる
         for chunk in chunks(rows, config.MSG_MAX):
-            t0 = time.time()
+            t0 = time.monotonic()   # release() に渡す区切り。outbox の時刻と同じ物差しにする
             for row in chunk:
                 self.outbox.mark_sent(row[0])
             if not self.retry:   # 再送なし：送ったら終わり

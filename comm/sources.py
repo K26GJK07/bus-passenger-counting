@@ -1,18 +1,3 @@
-"""乗降客数の入力：ダミーを作る（dummy）／計数システムの出力を読む（events）。
-
-どちらも「outbox に入れる」ところまでを行い、送信には関わらない。
-どちらのスレッドも stop（threading.Event）がセットされたら終わる。
-
---source events のとき（計数システム bus-passenger-counting との接続）：
-  計数システムには一切手を加えず、出力する data/logs/events_*.csv を読むだけにする。
-  - 1イベント＝1件として送る。entry→乗車1、exit→降車1、exit_cancel（降車の取り消し）→降車-1。
-    reappear は人数が変わらないので送らない。
-  - 計数時刻（counted_at）には、計数システムが判定を確定した時刻（confirmed_at）を使う。
-  - どのファイルのどこまで読んだかを outbox に保存し、イベントの登録と同じトランザクションで
-    書き込む。電源断で止まっても、再起動後は続きから読み、同じイベントを二重に登録しない。
-  - その実験名で初めて起動したときは、すでにあるCSV（過去のセッション）は送らない。
-  - 書きかけの行（改行で終わっていない行）は、書き終わるまで読まない。
-"""
 import csv
 import glob
 import io
@@ -24,22 +9,27 @@ from config import now_iso
 
 
 def dummy_counter(outbox, interval, total, stop):
-    """ダミーの乗降客数を作る（本番では小野のカウントシステムから受け取る部分）"""
+    """ダミーの乗降客数を作る（本番では計数システムから受け取る部分）。
+    1件はバス停1つ分（乗車0〜3人・降車0〜3人）。本番の group = gap と同じく、
+    誰も乗り降りしなかったバス停（0・0）は1件にならないので作らない。"""
     n = 0
     while not stop.is_set() and (total is None or n < total):
-        seq = outbox.add(random.randint(0, 3), random.randint(0, 3))
+        boarding, alighting = 0, 0
+        while boarding == 0 and alighting == 0:
+            boarding, alighting = random.randint(0, 3), random.randint(0, 3)
+        seq = outbox.add(boarding, alighting)
         n += 1
         print(f"[{now_iso()}] 計数 seq={seq}（未確認 {outbox.pending()} 件）")
         stop.wait(interval)
     print(f"[{now_iso()}] ダミーの生成を終了（{n} 件）")
 
 
-# カウントシステムのイベント → (乗車, 降車) の増減。ここに無い種類（reappear）は送らない
+# 計数システムのイベント → (乗車, 降車) の増減。ここに無い種類（reappear）は送らない
 EVENT_DELTA = {"entry": (1, 0), "exit": (0, 1), "exit_cancel": (0, -1)}
 
 
 def to_iso(text):
-    """カウントシステムの時刻 '2026-12-04 15:30:12.345'（Piの現地時刻）を ISO 形式にする。"""
+    """計数システムの時刻 '2026-12-04 15:30:12.345'（Piの現地時刻）を ISO 形式にする。"""
     return datetime.strptime(text, "%Y-%m-%d %H:%M:%S.%f").astimezone().isoformat(
         timespec="milliseconds")
 
@@ -47,7 +37,7 @@ def to_iso(text):
 def read_new_events(path, offset):
     """path の offset バイト目以降で、改行まで書き終わった行を読む。
     (新しい offset, [(乗車, 降車, 計数時刻, event_id, 種類), ...]) を返す。"""
-    with open(path, "rb") as f:   # 読むだけ（カウントシステムのファイルは変更しない）
+    with open(path, "rb") as f:   # 読むだけ（計数システムのファイルは変更しない）
         header = f.readline()
         if not header.endswith(b"\n"):
             return offset, []          # ヘッダもまだ書き終わっていない
@@ -72,7 +62,7 @@ def read_new_events(path, offset):
 
 
 def event_source(outbox, log_dir, stop, group=False, gap=30.0, max_len=300.0):
-    """カウントシステムの data/logs/events_*.csv を1秒ごとに見て、新しいイベントを outbox に入れる。
+    """計数システムの data/logs/events_*.csv を1秒ごとに見て、新しいイベントを outbox に入れる。
     group=True のときは、停留所ごとにまとめてから入れる（Outbox.close_groups）。"""
     def live_files():   # 再生モード（events_replay_*.csv）は実際の乗降ではないので除く
         return sorted(p for p in glob.glob(os.path.join(log_dir, "events_*.csv"))
@@ -83,7 +73,7 @@ def event_source(outbox, log_dir, stop, group=False, gap=30.0, max_len=300.0):
         for p in live_files():
             outbox.ingest(os.path.basename(p), os.path.getsize(p), [])
         print(f"[{now_iso()}] 初回起動：既存のCSV {len(live_files())} 個は送らない")
-    print(f"[{now_iso()}] カウントシステムの出力を監視: {log_dir}"
+    print(f"[{now_iso()}] 計数システムの出力を監視: {log_dir}"
           + (f"（停留所ごとにまとめる：{gap:g}秒あいたら区切る、最長{max_len:g}秒）" if group
              else "（1人ずつ送る）"))
 

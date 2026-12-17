@@ -1,9 +1,3 @@
-"""送信待ちの箱（SQLite）：一時保存・重複の排除・再送の決まり。
-
-本研究の通信機構の中心。通信方式（MQTT / HTTP）から切り離してあるので、
-MQTTでもHTTPでも同じ仕組みがそのまま使われる（設計方針「通信方式に依存しない」）。
-送信そのものは senders.py が行う。
-"""
 import sqlite3
 import threading
 import time
@@ -57,10 +51,21 @@ class Outbox:
             seq         INTEGER,   -- まとめて outbox に入れたら、その番号（まだなら NULL）
             UNIQUE (src_file, event_id))""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS sources (
-            file   TEXT PRIMARY KEY,   -- カウントシステムのCSV（ファイル名）
+            file   TEXT PRIMARY KEY,   -- 計数システムのCSV（ファイル名）
             offset INTEGER)            -- どこまで読んだか（バイト）""")
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+
+        # last_sent_at と retry_at は monotonic（起動してからの秒数）で記録する。
+        # monotonic は電源を入れ直すと0から数え直すので、前回の起動で書いた値はこの起動では意味がない。
+        # そのまま使うと now - last_sent_at が負になり、再送がいつまでも始まらないことがある。
+        # そこで起動時に「ずっと前に送った」ことにして、未確認の分がすぐプローブの対象になるようにする
+        # （前の版でも、再起動すると時刻の差が大きくなってすぐ再送されていたので、動きは同じ）。
+        # first_sent_at（評価に使う）と send_count は触らない。
+        self.db.execute("UPDATE outbox SET last_sent_at=?, retry_at=NULL WHERE acked=0",
+                        (time.monotonic() - config.RESEND_MAX - 1,))
         self.db.commit()
+        # group = gap のとき、この起動で最後に新しいイベントを取り込んだ時刻（monotonic）
+        self.last_ingest_mono = None
 
     def add(self, boarding, alighting):
         with self.lock:
@@ -122,6 +127,8 @@ class Outbox:
                     seqs.append(cur.lastrowid)
             self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?)", (file, offset))
             self.db.commit()
+            if seqs:   # 新しいイベントを取り込んだ時刻。close_groups が「まだ続いている」の判断に使う
+                self.last_ingest_mono = time.monotonic()
             return len(seqs) if group else seqs
 
     def close_groups(self, gap, max_len):
@@ -131,8 +138,15 @@ class Outbox:
         - 最後の人から gap 秒たったら、そのまとまりは終わり（バスが走り出した）とみなす
         時刻は計数システムが確定した時刻を使うので、電源断のあとにまとめて読んでも、停留所が混ざらない。
         まとまりの登録と、イベントへの番号付けは1つのトランザクションで行う（途中で電源が切れても二重にならない）。
-        作った (seq, 乗車, 降車, 人数) のリストを返す。"""
+        作った (seq, 乗車, 降車, 人数) のリストを返す。
+
+        ここだけは壁時計（time.time）を使う。計数システムが記録した時刻（counted_ts）と
+        比べる必要があり、monotonic とは物差しが違うため。
+        イベントどうしの間（区切りの判断）は counted_ts の引き算なので、時計が飛んでも影響されない。
+        影響を受けるのは「最後の人から gap 秒たったか」＝今の時刻と記録された時刻の比較だけなので、
+        そこには monotonic の条件も足して守る（下の is_finished）。"""
         now = time.time()
+        mono = time.monotonic()
         with self.lock:
             rows = self.db.execute(
                 """SELECT id, boarding, alighting, counted_at, counted_ts FROM events_in
@@ -143,7 +157,12 @@ class Outbox:
                     groups.append(cur)
                     cur = []
                 cur.append(r)
-            if cur and (now - cur[-1][4] > gap or now - cur[0][4] > max_len):
+            # 最後のまとまりが終わったかどうか。壁時計で「gap 秒たった」だけでは、NTP が時刻を
+            # 先に飛ばしたときに、まだ人が乗っている途中のまとまりを切ってしまう。そこで
+            # 「この起動で最後にイベントを取り込んでから monotonic でも gap 秒たった」ことも条件にする。
+            # この起動でまだ1件も取り込んでいない（＝前回の起動の残り）なら、その条件は問わない。
+            quiet = self.last_ingest_mono is None or mono - self.last_ingest_mono > gap
+            if cur and quiet and (now - cur[-1][4] > gap or now - cur[0][4] > max_len):
                 groups.append(cur)   # 最後のまとまりも終わっている
             made = []
             for g in groups:
@@ -177,7 +196,7 @@ class Outbox:
         with self.lock:
             if retry:
                 # 待ち時間 = RESEND_TIMEOUT × 2^(送った回数−1)。ただし RESEND_MAX まで
-                now = time.time()
+                now = time.monotonic()
                 q = """SELECT seq, boarding, alighting, counted_at FROM outbox
                        WHERE acked=0 AND (
                          send_count=0
@@ -196,7 +215,7 @@ class Outbox:
         with self.lock:
             self.db.execute("""UPDATE outbox SET last_sent_at=?, send_count=send_count+1,
                                retry_at=NULL, first_sent_at=COALESCE(first_sent_at, ?) WHERE seq=?""",
-                            (time.time(), now_iso(), seq))
+                            (time.monotonic(), now_iso(), seq))
             self.db.commit()
 
     def mark_acked(self, seq):
@@ -214,7 +233,7 @@ class Outbox:
             cur = self.db.execute(
                 """UPDATE outbox SET retry_at=? WHERE acked=0 AND send_count>0
                    AND retry_at IS NULL AND last_sent_at < ?""",
-                (time.time() + delay, sent_before))
+                (time.monotonic() + delay, sent_before))
             self.db.commit()
             return cur.rowcount
 
@@ -224,7 +243,7 @@ class Outbox:
             cur = self.db.execute(
                 """UPDATE outbox SET retry_at=? WHERE seq =
                    (SELECT MIN(seq) FROM outbox WHERE acked=0 AND send_count>0)""",
-                (time.time(),))
+                (time.monotonic(),))
             self.db.commit()
             return cur.rowcount
 

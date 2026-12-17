@@ -16,7 +16,7 @@
 | `config.py` | 設定値の置き場所。sender.py が起動時に書き込み、ほかはここから読む |
 | `outbox.py` | 一時保存・再送の決まり・確認応答の記録（MQTT と HTTP で共通） |
 | `senders.py` | 送信の部分だけ（MQTT / HTTP）と、出口（Wi-Fi / LTE）の切り替え |
-| `sources.py` | 乗降客数の入力：ダミー／計数システムの出力（events_*.csv） |
+| `sources.py` | 乗降客数の入力：ダミー（バス停1つ分ずつ作る）／計数システムの出力（events_*.csv） |
 | `setup.py` | 設定（人が動かす）。質問に答えると `comm.conf` を保存する |
 | `comm.conf.example` | 設定ファイルの見本 |
 | `install_service.sh` | 電源を入れたら自動で起動するように登録する |
@@ -59,13 +59,13 @@ bash install_service.sh
 |---|---|---|
 | method | mqtt | 通信方式（mqtt / http） |
 | source | dummy | dummy（ダミーを作る）／ events（計数システムの出力を読む） |
-| group | event | events のとき：event（1人ずつ送る）／ gap（停留所ごとにまとめる） |
+| group | gap | events のとき：gap（停留所ごとにまとめる。設計どおり）／ event（1人ずつ送る。試験用） |
 | group_gap | 30 | gap のとき：人の乗り降りが何秒とぎれたら別の停留所とみなすか |
 | retry | yes | yes（再送あり）／ no（比較用：再送なし） |
 | network | wifi | wifi（Pi の普段の経路）／ lte（送信だけ LTE を通す） |
 | autostart | yes | 電源を入れたとき自動で動くか（yes / no）。手で動かすときは関係ない |
 | run | bus1 | 名前。通し番号はこの名前ごとに1から始まる |
-| host | broker.emqx.io | 送り先。IP ではなく名前で書く |
+| host | （EC2 の IP） | 送り先。空のままでは動かない。EC2 を「停止 → 開始」すると IP が変わるので書き直す |
 
 `prefix`（MQTT トピックの頭）は受信側と**1文字も違わず**同じにする（EC2 なら `bus/1`）。MQTT のときは setup.py でも聞かれる。
 違うとエラーは出ず、ただ1件も届かない。sender.py は、つながっているのに確認応答が来ないまま約20秒たつと ★ で知らせる。
@@ -88,6 +88,7 @@ bash install_service.sh
 
 ## 停留所ごとにまとめる（group = gap）
 
+**設計では、バス停ごとに1件を送る（2026-12-18 に決定）。そのため既定は group = gap。**
 計数システムは1人ごとに1行を書く。group = gap にすると、人の乗り降りが group_gap 秒とぎれたところで
 停留所が終わったとみなし、その分を「乗車3・降車2」のように1件にまとめて送る。
 まとめる前の分もすぐ保存するので、電源断のあとも続きからまとめる。停留所の名前や場所はまだ分からない。
