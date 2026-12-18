@@ -1,0 +1,4 @@
+# ignore app cache folder
+.cache/
+# runtime data (settings, event log)
+data/

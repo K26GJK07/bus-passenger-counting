@@ -1,0 +1,10 @@
+name: Bus Passenger Counting
+icon: 🚌
+description: Count passengers boarding and alighting a bus with YOLOX-nano person detection, ByteTrack and a counting line.
+
+ports: []
+
+bricks:
+  - arduino:video_object_detection:
+      model: yolox-object-detection
+  - arduino:web_ui

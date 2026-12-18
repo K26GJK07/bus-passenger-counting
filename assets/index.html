@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>バス乗降客カウンター</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>バス乗降客カウンター</h1>
+      <span id="conn" class="badge off">未接続</span>
+    </header>
+
+    <main>
+      <section class="counts">
+        <div class="tile in"><span class="label">乗車</span><span id="boarded" class="num">0</span></div>
+        <div class="tile out"><span class="label">降車</span><span id="alighted" class="num">0</span></div>
+        <div class="tile onboard"><span class="label">車内（推定）</span><span id="onboard" class="num">0</span></div>
+      </section>
+
+      <section class="views">
+        <figure class="card">
+          <figcaption>カメラ映像（検出枠つき・Brick配信）</figcaption>
+          <div class="video-box">
+            <p id="videoWait" class="muted">カメラ映像を待っています…（USBカメラを接続してください）</p>
+            <iframe id="video" title="Video stream" hidden></iframe>
+          </div>
+        </figure>
+        <figure class="card">
+          <figcaption>追跡とカウントライン（<span id="fps">0</span> 検出/秒）</figcaption>
+          <canvas id="tracks" width="640" height="480"></canvas>
+          <p class="legend">
+            <span class="sw conf"></span>確定トラック
+            <span class="sw unconf"></span>未確定
+            <span class="sw arrow"></span>乗車方向
+          </p>
+        </figure>
+      </section>
+
+      <section class="card settings">
+        <h2>カウントラインの設定</h2>
+        <div class="row">
+          <label><input type="radio" name="orient" value="horizontal" /> 横線（人が上下に動く）</label>
+          <label><input type="radio" name="orient" value="vertical" /> 縦線（人が左右に動く）</label>
+        </div>
+        <div class="row">
+          <label for="pos">位置</label>
+          <input id="pos" type="range" min="0.05" max="0.95" step="0.01" value="0.5" />
+          <span id="posVal">0.50</span>
+        </div>
+        <div class="row">
+          <label><input id="invert" type="checkbox" /> 乗車方向を反転する</label>
+          <span id="dirText" class="muted"></span>
+        </div>
+        <div class="row">
+          <button id="reset" type="button">カウントをリセット</button>
+          <span id="resetHint" class="muted"></span>
+        </div>
+      </section>
+    </main>
+
+    <script src="libs/socket.io.min.js"></script>
+    <script src="libs/arduino.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
