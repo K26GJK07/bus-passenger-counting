@@ -61,7 +61,7 @@ print('    numpy', numpy.__version__, '/ opencv', cv2.__version__, '/ hailort', 
 
     echo
     if [ "$FAILED" = 0 ]; then
-        echo "すべて OK です。起動: cd $PROJECT_DIR && python3 counter_record.py"
+        echo "すべて OK です。起動: cd $PROJECT_DIR && python3 main.py"
     else
         echo "✗ の項目を確認してください。"
         exit 1
@@ -104,7 +104,7 @@ download_models() {
         done
     done
     echo
-    echo "使い方: python3 counter_record.py --set YOLO_MODEL=yolov11m"
+    echo "使い方: python3 main.py --set YOLO_MODEL=yolov11m"
 }
 
 if [ "${1:-}" = "--check" ]; then check; exit 0; fi

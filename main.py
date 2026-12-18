@@ -19,11 +19,11 @@ from flask import Flask, Response
 # ============================================================
 # 0. 起動オプションと設定の読み込み（config.toml。docs/config_spec.md）
 # ============================================================
-#   ライブ（config.toml の設定ですぐ起動） : python3 counter_record.py
-#   設定画面（保存・今回だけ変えて起動・再生）: python3 counter_record.py --configure
+#   ライブ（config.toml の設定ですぐ起動） : python3 main.py
+#   設定画面（保存・今回だけ変えて起動・再生）: python3 main.py --configure
 #   スクリプト用（普段は画面で十分）
-#     再生          : python3 counter_record.py --replay data/recordings/2026-12-18/143220/rec_*.mp4
-#     今回だけ変える: python3 counter_record.py --replay ... --set tracking.reid_match_thresh=0.8
+#     再生          : python3 main.py --replay data/recordings/2026-12-18/143220/rec_*.mp4
+#     今回だけ変える: python3 main.py --replay ... --set tracking.reid_match_thresh=0.8
 def get_run_args():
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--configure", action="store_true")
@@ -94,8 +94,8 @@ sys.path.insert(0, PROJECT_DIR)   # hailo_reid.py の場所
 os.chdir(BOT_SORT_PATH)
 
 from tracker.bot_sort import BoTSORT
-from counting import PassengerCounter, CounterConfig, TrackObs
-import storage
+from passenger_judge import PassengerCounter, CounterConfig, TrackObs
+import log_storage
 
 # ============================================================
 # 3. Hailo YOLO 推論ラッパー
@@ -235,8 +235,8 @@ RECORD_QUEUE_SIZE  = CFG.recording.queue_size    # 保存待ちフレームの�
 if REPLAY_FILES:
     ENABLE_RECORDING = False
 
-LOG_SESSION_DIR = storage.session_dir(LOG_DIR, SESSION_START, replay=bool(REPLAY_FILES))
-REC_SESSION_DIR = storage.session_dir(RECORD_DIR, SESSION_START)
+LOG_SESSION_DIR = log_storage.session_dir(LOG_DIR, SESSION_START, replay=bool(REPLAY_FILES))
+REC_SESSION_DIR = log_storage.session_dir(RECORD_DIR, SESSION_START)
 
 def log_path(name):
     """このセッションのログファイルのパス（ログ OFF なら None）"""
@@ -1160,7 +1160,7 @@ def process_frame(frame, timestamp=None):
     # ── [計測] ゾーン判定+描画 開始 ─────────────────────────
     t4 = time.perf_counter()
 
-    # ── 乗降判定（counting.py） ─────────────────────────────
+    # ── 乗降判定（passenger_judge.py） ─────────────────────────────
     observations = []
     for t in online_targets:
         x1, y1, w_box, h_box = map(int, t.tlwh)
@@ -1316,11 +1316,11 @@ def main():
         print("⚠" * 30)
 
     # 古い日付フォルダを消す（保存期間。0 = 消さない。今ある平置きのファイルには触らない）
-    removed = storage.cleanup_old_date_dirs(LOG_DIR, LOG_KEEP_DAYS)
+    removed = log_storage.cleanup_old_date_dirs(LOG_DIR, LOG_KEEP_DAYS)
     if removed:
         print(f"🗑 ログの保存期間（{LOG_KEEP_DAYS}日）を過ぎたフォルダを消しました: {', '.join(removed)}")
     if not REPLAY_FILES:                    # 再生のときは、再生する録画を消さないよう録画は消さない
-        removed = storage.cleanup_old_date_dirs(RECORD_DIR, RECORD_KEEP_DAYS)
+        removed = log_storage.cleanup_old_date_dirs(RECORD_DIR, RECORD_KEEP_DAYS)
         if removed:
             print(f"🗑 録画の保存期間（{RECORD_KEEP_DAYS}日）を過ぎたフォルダを消しました: {', '.join(removed)}")
 
@@ -1336,7 +1336,7 @@ def main():
 
     # ヘルス監視（電源・温度・CPU・カメラ・録画。再生モードではしない）
     if CFG.health.enable and not REPLAY_FILES:
-        from health import HealthMonitor
+        from health_monitor import HealthMonitor
         health_monitor = HealthMonitor(
             app_state, interval_sec=CFG.health.interval_sec,
             log_path=HEALTH_LOG,

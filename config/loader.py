@@ -21,7 +21,7 @@ MODEL_DIR   = os.path.join(PROJECT_DIR, "models")
 TOGGLE_KEYS = {(f.section, f.key) for f in TOGGLES}
 MODE_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
-FIX_HINT = "直し方: python3 counter_record.py --configure で開いて直す（または config.toml を手で直す）"
+FIX_HINT = "直し方: python3 main.py --configure で開いて直す（または config.toml を手で直す）"
 
 
 class ConfigError(Exception):
@@ -80,7 +80,7 @@ def check_value(f, v):
 
 def cross_check(values):
     """複数の項目にまたがるチェック。[(項目名, メッセージ)] を返す
-    （counting.py の CounterConfig.validate() と同じ内容。PassengerCounter でも再チェックされる）"""
+    （passenger_judge.py の CounterConfig.validate() と同じ内容。PassengerCounter でも再チェックされる）"""
     z, t, m, b = values["zone"], values["tracking"], values["model"], values["botsort"]
     out = []
     if not 0.0 < z["exit_area_ratio"] < z["door_ratio"]:

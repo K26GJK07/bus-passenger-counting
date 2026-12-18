@@ -223,7 +223,7 @@ def template(base=None, modes=None):
     modes = DEFAULT_MODES if modes is None else modes
     lines = [
         "# バス乗降カウンター 設定ファイル（この Pi 専用。git 管理外）",
-        "# 編集は  python3 counter_record.py --configure  の画面で行うのがおすすめ。",
+        "# 編集は  python3 main.py --configure  の画面で行うのがおすすめ。",
         "# 手で書き換えてもよい（値の部分だけ書き換えると、コメントは残る）。",
         "# 項目の説明: docs/config_spec.md",
         "",

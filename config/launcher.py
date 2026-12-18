@@ -3,7 +3,7 @@ config/launcher.py
 ランチャー画面（curses）。設定の確認・変更・保存、今回だけ変えて起動、録画の再生まで画面で行う。
 仕様: docs/config_spec.md §7
 
-  python3 counter_record.py --configure   … 起動・再生までできる
+  python3 main.py --configure   … 起動・再生までできる
   python3 config/launcher.py [config.toml] … 設定の編集と保存だけ（Hailo・カメラが無い PC でも動く）
 
 操作: ↑↓ 項目 / ←→ 値 / Tab・Shift+Tab ページ / Space 録画の選択 / Enter 決定 / q・Esc 終了
@@ -24,7 +24,7 @@ if __name__ == "__main__":     # 単体起動のときはプロジェクトフ�
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import loader
-import storage
+import log_storage
 from config.schema import FIELDS, SECTION_TITLES, TOGGLES, DEFAULT_MODES
 
 PAGE_TITLES = {"basic": "基本", "detail": "詳細", "replay": "再生"}
@@ -72,7 +72,7 @@ def list_sessions(record_dir):
         m = REC_RE.match(name)
         if m and _has_times(path):
             groups.setdefault(m.group(1), []).append(path)
-        elif storage.DATE_RE.match(name) and os.path.isdir(path):
+        elif log_storage.DATE_RE.match(name) and os.path.isdir(path):
             for tname in sorted(os.listdir(path)):
                 tdir = os.path.join(path, tname)
                 if not (re.fullmatch(r"\d{6}", tname) and os.path.isdir(tdir)):

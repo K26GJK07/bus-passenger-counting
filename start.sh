@@ -29,10 +29,26 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
 fi
 
 # ── tmux の外で動いているカウンターがあれば止める（2つ動くと Hailo を取り合う） ──
-if pgrep -f "python3? [^ ]*counter_record\.py" >/dev/null 2>&1; then
+# main.py はよくある名前なので、このフォルダで動いているものだけを数える
+# （カウンターは起動後に作業フォルダを BoT-SORT/ に移すので、その下も含める）
+counter_pids() {
+    local pid cwd
+    for pid in $(pgrep -f "python3?[^ ]* [^ ]*main\.py"); do
+        case "$(readlink "/proc/$pid/exe" 2>/dev/null)" in
+            *python*) ;;
+            *) continue ;;            # python 本体以外（それを起動したシェルなど）は数えない
+        esac
+        cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
+        case "$cwd" in
+            "$PWD"|"$PWD"/*) echo "$pid" ;;
+        esac
+    done
+}
+PIDS="$(counter_pids)"
+if [ -n "$PIDS" ]; then
     echo "✗ tmux の外でカウンターが動いています。2つ同時には動かせません。"
     echo "  動かしているターミナルで Ctrl+C で止めてから、もう一度 ./start.sh を打ってください。"
-    pgrep -af "counter_record\.py"
+    ps -o pid,args -p $PIDS
     exit 1
 fi
 
@@ -53,7 +69,7 @@ fi
 
 # プログラムが終わったら、最終統計を読めるように Enter まで画面を残す。
 # 設定画面で終わった（起動しなかった）ときは、終了コード 10 → すぐ閉じる。
-RUN="'$PY' counter_record.py $ARGS; code=\$?;
+RUN="'$PY' main.py $ARGS; code=\$?;
 if [ \$code -ne 10 ]; then
   echo; echo '============================================================';
   if [ \$code -eq 0 ]; then echo '■ カウンターは終了しました。';

@@ -1,7 +1,7 @@
 # 乗降カウント 設定システム 仕様メモ（TOML config + ランチャー画面）
 
 > **この文書の読者**: この仕様を実装する人（Pi実機側の Claude ＋ 清水）。
-> コードベース（`counter_record.py` / `counting.py`）を見られる前提で書いている。
+> コードベース（`main.py` / `passenger_judge.py`）を見られる前提で書いている。
 > **決定権は清水**。決定事項は §10 にまとめた。
 >
 > **改訂履歴**
@@ -28,7 +28,7 @@
 - **起動モード（normal / field_trial / production …）** を選べる3層設定（既定 ＋ モード上書き ＋ 今回だけの変更）。§4。
 
 ### やらないこと（この仕様の範囲外）
-- 検出・追跡・乗降判定のロジックは**一切変えない**（`counting.py` の挙動は現状維持）。
+- 検出・追跡・乗降判定のロジックは**一切変えない**（`passenger_judge.py` の挙動は現状維持）。
 - **まだ実装されていない機能のキーは今回入れない**。その機能を実装するときに、スキーマ（§6）へキーを足す。
   対象と追加先は §6.2 の表。例: 描画の分離・検出ログ（⑥）、見た目（⑦）、日付フォルダと保持（④）、自動起動（①）。
   - 理由: 画面に出ても選んで何も起きない項目は混乱のもと。不足キーは補完されるので（§5）、後からキーを足しても既存の `config.toml` は壊れない。
@@ -59,25 +59,25 @@ bus-passenger-counting/
     schema.py                 # 全キーの定義（型・既定値・区分・選択肢）＝唯一の真実。テンプレ生成もここ
     loader.py                 # 読み込み・検証・モード合成・--set 適用・print_loaded
     launcher.py               # ランチャー画面（curses）。Hailo・カメラに依存しない
-  counter_record.py           # 既存。先頭の定数群を cfg 参照に差し替える（§9）
-  counting.py                 # 既存。CounterConfig.validate() を検証に流用（§8）
+  main.py                     # 既存。先頭の定数群を cfg 参照に差し替える（§9）
+  passenger_judge.py          # 既存。CounterConfig.validate() を検証に流用（§8）
 ```
 
 - **`config.toml` は `.gitignore` に入れる**。テンプレ（全キー・既定値・コメント）は `config/schema.py` が持ち、ファイルが無ければそこから書き出す。
-- **ランチャーは独立したファイル**（`counter_record.py` には書かない）。
-  - `counter_record.py` は読み込んだだけで `hailo_platform`・`picamera2`・Flask を import し、作業フォルダを `BoT-SORT/` に移すため。
+- **ランチャーは独立したファイル**（`main.py` には書かない）。
+  - `main.py` は読み込んだだけで `hailo_platform`・`picamera2`・Flask を import し、作業フォルダを `BoT-SORT/` に移すため。
   - 独立させれば **Hailo もカメラも無い PC（Mac 等）でも設定画面を開ける**。
 
 ### 起動のしかた（エントリポイント）
 
 | コマンド | 動作 |
 |---|---|
-| `python3 counter_record.py` | `config.toml` の設定で**すぐ起動**（画面は出さない）。自動起動・本番もこれ |
-| `python3 counter_record.py --configure` | **ランチャー画面**を開く。そこから保存・起動・再生まで（§7） |
+| `python3 main.py` | `config.toml` の設定で**すぐ起動**（画面は出さない）。自動起動・本番もこれ |
+| `python3 main.py --configure` | **ランチャー画面**を開く。そこから保存・起動・再生まで（§7） |
 | `python3 config/launcher.py [config.toml のパス]` | ランチャー単体。設定の編集と保存だけ（起動・再生はしない）。PC でも動く |
 | `--replay MP4...` / `--set SECTION.KEY=VALUE` | **スクリプト用**（しきい値を何通りも自動で試す等）。README の目立つ所には書かない（§4.3） |
 
-- `--configure` の処理は `counter_record.py` の**先頭**（重い import や定数の前）で行う。
+- `--configure` の処理は `main.py` の**先頭**（重い import や定数の前）で行う。
   ランチャーが「起動」を返したら、その設定（＋今回だけの変更・再生ファイル）で続きを実行し、「終了」なら `sys.exit`。
 
 ---
@@ -155,7 +155,7 @@ open_browser = false
 - 用途の例（録画を何通りものしきい値で再生）:
   ```bash
   for t in 0.60 0.65 0.70 0.75 0.80; do
-    python3 counter_record.py --replay data/recordings/rec_20261031_122759_*.mp4 --set tracking.reid_match_thresh=$t
+    python3 main.py --replay data/recordings/rec_20261031_122759_*.mp4 --set tracking.reid_match_thresh=$t
   done
   ```
 
@@ -181,7 +181,7 @@ open_browser = false
   | **範囲外・選択肢外** | 列挙して**停止** |
   | **不足キー**（スキーマに在るのに config に無い） | **既定値で補って警告**（停止しない）。次にランチャーで保存すると書き足される |
   | モードに運用トグル以外のキー | **停止** |
-  - 停止時の案内: `python3 counter_record.py --configure` で開いて直す。
+  - 停止時の案内: `python3 main.py --configure` で開いて直す。
   - 不足キーを停止にしない理由: 新機能でキーを足すたびに既存の `config.toml` で起動できなくなるのを避ける（§1）。
 - `--configure` は不正な値があっても開ける（不正な値・未知キーは既定値に置き換え／捨てて、画面下に「保存すると直ります」と表示。保存で直る）。
 
@@ -348,7 +348,7 @@ open_browser = false
 ### 7.2 ページ
 - **基本**: `mode.active` / `model.yolo_model` / `model.resolution` / `zone.door_side` / `zone.door_ratio` / 運用トグル（`live.web_stream` / `recording.enable` / `health.enable`）
 - **詳細**: 上記以外の表示対象すべて（`[paths]` は出さない）。
-- **再生**（`counter_record.py --configure` から開いたときだけ。PC 単体では出さない＝Hailo が要るため）:
+- **再生**（`main.py --configure` から開いたときだけ。PC 単体では出さない＝Hailo が要るため）:
   ```
    再生する録画を選ぶ（Space:選択  Enter:決定）
    [x] 2026-10-31 12:27:59   4ファイル  20分00秒
@@ -368,7 +368,7 @@ open_browser = false
    保存せずに終了
 ```
 - 再生ページで録画を選んでいれば「起動」は**再生モードで起動**になる（メニュー見出しに「再生: 2026-10-31 12:27:59（4ファイル）」と出す）。
-- 「起動」2つは `counter_record.py --configure` から開いたときだけ。単体起動では「保存して終了／保存せずに終了」のみ。
+- 「起動」2つは `main.py --configure` から開いたときだけ。単体起動では「保存して終了／保存せずに終了」のみ。
 - 保存時の振り分け: **運用トグルは `[modes.<active>]` へ**、それ以外（検出パラメータ等）は**既定（共通）へ**。
 - 新しいモード名の入力だけは文字入力（英数字と `_`）。既存名と重なったら上書き確認。
 - **モードの削除**: 消せるのは自分で作ったモードだけ（既定の normal / field_trial / production は一覧に出さない。
@@ -391,7 +391,7 @@ open_browser = false
 
 ## 8. 検証ルール
 
-`counting.py` の `CounterConfig.validate()` を**そのまま流用**:
+`passenger_judge.py` の `CounterConfig.validate()` を**そのまま流用**:
 - `door_side ∈ {left, right}`
 - `0 < door_ratio < 1`
 - `0 < exit_area_ratio < door_ratio`
@@ -407,7 +407,7 @@ open_browser = false
 
 ---
 
-## 9. 既存コード（`counter_record.py`）との統合点
+## 9. 既存コード（`main.py`）との統合点
 
 先頭の定数を **`cfg`（loader が返す設定）参照に差し替える**。ロジックは変えない。
 
@@ -461,7 +461,7 @@ open_browser = false
 - ✅ **検証 `conf_threshold < track_high_thresh` を追加**。
 - ✅ **field_trial は web配信 ON・録画 ON・ヘルス ON・ブラウザ自動起動 ON**（状態ページで常に確認するため。自動で開くのは状態ページ）。描画は映像を見ている人がいるときだけにして、本番と処理の重さをそろえる。`[health]` を追加（`docs/health_monitor_spec.md`）。
 - ✅ **モードを削除できるようにする**（自分で作ったモードだけ。既定の3つは消せない）。
-- ✅ **PC（Mac 等）での再生は「検出ログ方式」**（Pi で記録した追跡結果を PC で `counting.py` に流し直す）。詳細は `docs/debug_replay_spec.md`。config には ⑥ の実装時に `live.save_detect_log` を追加する。
+- ✅ **PC（Mac 等）での再生は「検出ログ方式」**（Pi で記録した追跡結果を PC で `passenger_judge.py` に流し直す）。詳細は `docs/debug_replay_spec.md`。config には ⑥ の実装時に `live.save_detect_log` を追加する。
 
 ---
 

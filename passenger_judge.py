@@ -1,5 +1,5 @@
 """
-counting.py
+passenger_judge.py
 乗降判定ロジック（カメラ・Hailo・BoT-SORT に依存しない）
 
 counter.py から毎フレーム呼び出され、

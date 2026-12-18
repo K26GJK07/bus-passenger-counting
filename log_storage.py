@@ -1,5 +1,5 @@
 """
-storage.py
+log_storage.py
 録画・ログの保存先（日付フォルダ＋セッション時刻フォルダ）と、古い日付フォルダの削除。
 仕様: docs/recording_rotation_spec.md
 

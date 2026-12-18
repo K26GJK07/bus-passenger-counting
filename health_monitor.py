@@ -1,5 +1,5 @@
 """
-health.py
+health_monitor.py
 ヘルス監視（電源・温度・CPU・カメラ・録画）。仕様: docs/health_monitor_spec.md
 
 別スレッドで動き、メインの処理（process_frame）からは「最後のフレームの時刻」と

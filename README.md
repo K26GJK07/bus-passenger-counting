@@ -166,7 +166,7 @@ ssh -T git@github.com
 git clone git@github.com:yasutake-lab/bus-passenger-counting.git ~/bus-passenger-counting
 ```
 
-✅ 確認: `ls ~/bus-passenger-counting` で `counter_record.py` や `setup.sh` が見える
+✅ 確認: `ls ~/bus-passenger-counting` で `main.py` や `setup.sh` が見える
 
 ### ステップ 7. セットアップを実行する
 
@@ -237,7 +237,7 @@ AI HAT+ 26 TOPS の場合は `HAILO8` と `models/hailo8/...` になる。
 
 ```bash
 cd ~/bus-passenger-counting
-python3 counter_record.py
+python3 main.py
 ```
 
 ログインするとプロンプトの先頭に `(flowcount)` が付いていれば、仮想環境は自動で有効になっている。
@@ -252,7 +252,7 @@ python3 counter_record.py
 設定（モデル・ドアの位置・モードなど）を変えるときは、設定画面を開く:
 
 ```bash
-python3 counter_record.py --configure
+python3 main.py --configure
 ```
 
 ↑↓ で項目を選び、←→ で値を変え、Enter で「保存して起動」などを選ぶ（Tab でページ切替、q で終了）。
@@ -265,8 +265,8 @@ python3 counter_record.py --configure
 ## 実行
 
 ```bash
-python3 counter_record.py              # ライブ（config.toml の設定ですぐ起動）
-python3 counter_record.py --configure  # 設定画面（保存・今回だけ変えて起動・録画を選んで再生）
+python3 main.py              # ライブ（config.toml の設定ですぐ起動）
+python3 main.py --configure  # 設定画面（保存・今回だけ変えて起動・録画を選んで再生）
 ```
 
 ### 実証実験など、ケーブルを抜いても動かし続けたいとき（`start.sh`）
@@ -290,7 +290,7 @@ cd ~/bus-passenger-counting
 スクリプトで何通りも試すとき用（普段は設定画面で十分）:
 
 ```bash
-python3 counter_record.py --replay data/recordings/2026-12-18/143220/rec_*.mp4 --set tracking.reid_match_thresh=0.8
+python3 main.py --replay data/recordings/2026-12-18/143220/rec_*.mp4 --set tracking.reid_match_thresh=0.8
 ```
 
 ### ログと録画の保存先・保存期間
@@ -347,10 +347,10 @@ scp -r yaslab@<元の Pi>:~/bus-passenger-counting/data/recordings/2026-12-18/14
 
 ```
 bus-passenger-counting/
-├── counter_record.py   メイン
-├── counting.py         乗降判定ロジック
-├── health.py           ヘルス監視（電源・温度・CPU・カメラ・録画）
-├── storage.py          ログ・録画の保存先（日付フォルダ）と古いフォルダの削除
+├── main.py             メイン
+├── passenger_judge.py  乗降判定ロジック
+├── health_monitor.py   ヘルス監視（電源・温度・CPU・カメラ・録画）
+├── log_storage.py      ログ・録画の保存先（日付フォルダ）と古いフォルダの削除
 ├── config/             設定（config.toml の読み込み・設定画面）
 ├── config.toml         設定ファイル（Pi ごと・git 管理外。無ければ自動で作られる）
 ├── hailo_reid.py       Hailo 上の Re-ID
