@@ -161,7 +161,7 @@ open_browser = false
 
 ### 4.4 読み込みの順序
 `config.toml 読み込み（検証）` → `modes[active] を deep-merge` → `今回だけの変更（ランチャー or --set）` → 派生値の計算（§9） → `CounterConfig.validate()` → 各初期化。
-- **再生モードでは** 録画と写真を強制的に OFF にする（現状どおり。再生で録画を上書き・増殖させないため）。
+- **再生モードでは** 録画を強制的に OFF にする（現状どおり。再生で録画を上書き・増殖させないため）。
 
 ---
 
@@ -269,10 +269,17 @@ open_browser = false
 |---|---|---|---|---|---|
 | `web_stream` | bool | `true` | 基本 | choices=`[true,false]` | 運用トグル（§4.1） |
 
+#### `[logs]`（④ 2026-12-18 追加。`docs/recording_rotation_spec.md`）
+| キー | 型 | 既定値 | 区分 | 操作 | 備考 |
+|---|---|---|---|---|---|
+| `enable` | bool | `true` | 基本 | choices=`[true,false]` | ログを書く（`data/logs/<日付>/<時刻>/`）。OFF なら何も書かず、起動時に警告（comm が送れない） |
+| `keep_days` | int | `7` | 基本 | Number(1, 0, 3650) | 保存期間（日）。起動時にこれより前の日付フォルダを消す。0 = 消さない |
+
 #### `[recording]`
 | キー | 型 | 既定値 | 区分 | 操作 | 備考 |
 |---|---|---|---|---|---|
 | `enable` | bool | `false` | 基本 | choices=`[false,true]` | 運用トグル。field_trial で ON |
+| `keep_days` | int | `0` | 基本 | Number(1, 0, 3650) | 保存期間（日）。0 = 消さない（既定）。再生のときは消さない |
 | `segment_sec` | int | `300` | 詳細 | Number(60, 60, 1800) | 1ファイル長 |
 | `min_free_gb` | float | `2.0` | 詳細 | Number(0.5, 0.5, 50) | 空き容量フロア |
 | `queue_size` | int | `40` | 詳細 | Number(10, 10, 200) | 保存待ち上限 |
@@ -282,15 +289,12 @@ open_browser = false
 |---|---|---|---|---|---|
 | `enable` | bool | `true` | 基本 | choices=`[true,false]` | 運用トグル。ヘルス監視と状態ページのヘルス欄 |
 | `interval_sec` | int | `5` | 詳細 | Number(1, 1, 60) | 記録の間隔 |
-| `log` | bool | `true` | 詳細 | choices=`[true,false]` | `health_<session>.csv` に記録 |
+| `log` | bool | `true` | 詳細 | choices=`[true,false]` | ログのフォルダの `health.csv` に記録（ログ OFF なら記録しない） |
 | `log_pi_power` | bool | `false` | 詳細 | choices=`[false,true]` | Pi本体の電力も記録（表示しない） |
 
-#### `[photo]`
-| キー | 型 | 既定値 | 区分 | 操作 | 備考 |
-|---|---|---|---|---|---|
-| `enable` | bool | `false` | 詳細 | choices=`[false,true]` | 乗降写真。**動画があるため既定OFF（不要方針）** |
-| `quality` | int | `95` | 詳細 | Number(5, 50, 100) | JPEG品質 |
-| `show_count` | bool | `false` | 詳細 | choices=`[false,true]` | ブラウザに写真枚数表示 |
+#### `[photo]`（2026-12-18 廃止）
+写真の機能はコードごと廃止した（録画で代わりになるため）。`config.toml` に `[photo]` / `paths.photo_dir` が
+残っていてもエラーにせず警告して無視し、設定画面で保存すると消える（`schema.REMOVED_SECTIONS` / `REMOVED_KEYS`）。
 
 #### `[launch]`
 | キー | 型 | 既定値 | 区分 | 操作 | 備考 |
@@ -302,7 +306,6 @@ open_browser = false
 |---|---|---|---|
 | `record_dir` | string | `"data/recordings"` | 録画先（プロジェクトフォルダ基準） |
 | `log_dir` | string | `"data/logs"` | ログ先 |
-| `photo_dir` | string | `"data/entry_photos"` | 写真先 |
 
 - モデルの場所は `models/` 固定（キーにしない）。
 
@@ -311,7 +314,6 @@ open_browser = false
 |---|---|---|
 | `live.draw_overlay` / `live.save_detect_log` | ⑥ 描画の分離・検出ログ・PC での数え直し | `docs/debug_replay_spec.md` |
 | `[overlay]`（show_counts_hud / show_zone_labels / show_trails / show_timing / font_scale） | ⑦ 見た目 | `docs/overlay_spec.md` |
-| `recording.date_folders` / `recording.keep` / `[logs]` | ④ 日付フォルダと保持 | `docs/recording_rotation_spec.md` |
 | `launch.auto_start` | ① 自動起動 | （未作成） |
 
 キーの中身（型・既定値・操作）は初版（2026-12-03）の表と各仕様書のとおり。

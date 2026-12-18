@@ -72,7 +72,6 @@ class Event:
     time_gap: Optional[float] = None
     similarity: Optional[float] = None
     detail: str = ""         # exit: "area" / "mid"
-    frame: object = None     # 写真用フレーム（ログには書かない）
 
 
 @dataclass
@@ -106,8 +105,6 @@ class Person:
     exit_decremented: bool = False        # 降車時に在車人数を減らしたか
     feat: Optional[np.ndarray] = None     # 全身が映っていたときの特徴量
     last_feat_any: Optional[np.ndarray] = None
-    cross_frame: object = None            # inside に入った瞬間のフレーム
-    last_frame: object = None             # 最後に見えたフレーム
     in_exit_area: bool = False            # 最後の位置が出口判定エリアにかかっていたか
     seen_now: bool = False
 
@@ -180,17 +177,15 @@ class PassengerCounter:
         m = self.cfg.visible_margin_px
         return box[0] > m and box[1] > m and box[2] < w - m and box[3] < h - m
 
-    def _observe(self, p: Person, ob: TrackObs, zone: str, now, w, h, g, frame):
+    def _observe(self, p: Person, ob: TrackObs, zone: str, now, w, h, g):
         if zone != p.zone:
             p.zone = zone
             p.zone_since = now
-            p.cross_frame = frame if zone == "inside" else None
         if zone == "inside":
             p.was_inside = True
         p.last_seen = now
         p.last_box = ob.box
         p.seen_frames += 1
-        p.last_frame = frame
         p.in_exit_area = self.in_exit_area(ob.box, g)
         p.seen_now = True
         if ob.smooth_feat is not None:
@@ -199,7 +194,7 @@ class PassengerCounter:
                 p.feat = ob.smooth_feat.copy()
 
     # ── メイン ─────────────────────────────────────────────
-    def update(self, now: float, w: int, h: int, observations, frame=None):
+    def update(self, now: float, w: int, h: int, observations):
         cfg = self.cfg
         g = self.geometry(w)
         self.last_geometry = g
@@ -216,7 +211,7 @@ class PassengerCounter:
             tid = ob.tracker_id
 
             if tid in self.provisional:
-                self._observe(self.provisional[tid], ob, zone, now, w, h, g, frame)
+                self._observe(self.provisional[tid], ob, zone, now, w, h, g)
                 continue
 
             pid = self.tid_map.get(tid)
@@ -246,7 +241,7 @@ class PassengerCounter:
                 p = Person(person_id=None, tracker_id=tid, first_seen=now,
                            first_zone=zone, zone=zone, zone_since=now,
                            last_seen=now, last_box=ob.box)
-                self._observe(p, ob, zone, now, w, h, g, frame)
+                self._observe(p, ob, zone, now, w, h, g)
                 # door で現れ、照合対象がいるときだけ照合待ちにする
                 if zone == "door" and self.gallery:
                     self.provisional[tid] = p
@@ -254,7 +249,7 @@ class PassengerCounter:
                     self._assign_pid(p)
                 continue
 
-            self._observe(p, ob, zone, now, w, h, g, frame)
+            self._observe(p, ob, zone, now, w, h, g)
 
         # ── 2. 照合待ちの解決 ────────────────────────────────
         claimed = set()
@@ -288,7 +283,6 @@ class PassengerCounter:
                 old.was_inside = p.was_inside
                 old.entered = False      # 戻ってきた後の乗車を再度記録する
                 old.exited = False
-                old.cross_frame, old.last_frame = p.cross_frame, p.last_frame
                 old.in_exit_area, old.seen_now = p.in_exit_area, True
                 old.last_feat_any = p.last_feat_any
                 if p.feat is not None:
@@ -313,9 +307,7 @@ class PassengerCounter:
                 self.current_count += 1
                 events.append(self._new_event(
                     type="entry", timestamp=p.zone_since, confirmed_at=now,
-                    person_id=p.person_id, tracker_id=p.tracker_id,
-                    frame=p.cross_frame))
-                p.cross_frame = None
+                    person_id=p.person_id, tracker_id=p.tracker_id))
 
         # ── 4. 降車判定 ─────────────────────────────────────
         for p in self.persons.values():
@@ -332,10 +324,8 @@ class PassengerCounter:
                 ev = self._new_event(
                     type="exit", timestamp=p.last_seen, confirmed_at=now,
                     person_id=p.person_id, tracker_id=p.tracker_id,
-                    detail="area" if p.in_exit_area else "mid",
-                    frame=p.last_frame)
+                    detail="area" if p.in_exit_area else "mid")
                 p.exit_event_id = ev.event_id
-                p.last_frame = None
                 events.append(ev)
                 if p.feat is not None or p.last_feat_any is not None:
                     if p.feat is None:
@@ -356,11 +346,6 @@ class PassengerCounter:
         for t in [t for t, p in self.provisional.items()
                   if now - p.last_seen > cfg.person_ttl_sec]:
             del self.provisional[t]
-        # 降車判定の待ち時間を過ぎた人のフレーム参照は解放する
-        for p in self.persons.values():
-            if not p.seen_now and now - p.last_seen > cfg.exit_confirm_mid_sec:
-                p.last_frame = None
-                p.cross_frame = None
 
         return events
 

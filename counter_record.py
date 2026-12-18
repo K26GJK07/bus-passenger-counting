@@ -22,7 +22,7 @@ from flask import Flask, Response
 #   ライブ（config.toml の設定ですぐ起動） : python3 counter_record.py
 #   設定画面（保存・今回だけ変えて起動・再生）: python3 counter_record.py --configure
 #   スクリプト用（普段は画面で十分）
-#     再生          : python3 counter_record.py --replay data/recordings/rec_20261031_120000_*.mp4
+#     再生          : python3 counter_record.py --replay data/recordings/2026-12-18/143220/rec_*.mp4
 #     今回だけ変える: python3 counter_record.py --replay ... --set tracking.reid_match_thresh=0.8
 def get_run_args():
     p = argparse.ArgumentParser(add_help=False)
@@ -95,6 +95,7 @@ os.chdir(BOT_SORT_PATH)
 
 from tracker.bot_sort import BoTSORT
 from counting import PassengerCounter, CounterConfig, TrackObs
+import storage
 
 # ============================================================
 # 3. Hailo YOLO 推論ラッパー
@@ -210,28 +211,36 @@ GALLERY_TTL_SEC       = CFG.tracking.gallery_ttl_sec
 WEB_STREAM   = CFG.live.web_stream
 OPEN_BROWSER = CFG.launch.open_browser and WEB_STREAM
 
-# イベントログ
-LOG_DIR      = CFG.paths.log_dir
-SESSION_TAG  = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+# 保存先は 起動した日時のフォルダ（docs/recording_rotation_spec.md）
+#   ログ: data/logs/<YYYY-MM-DD>/<HHMMSS>/（再生は <HHMMSS>_replay/）
+#   録画: data/recordings/<YYYY-MM-DD>/<HHMMSS>/
+SESSION_START = datetime.datetime.now()
+SESSION_TAG   = SESSION_START.strftime("%Y%m%d_%H%M%S")
 
-# 乗降写真
-ENABLE_PHOTO_CAPTURE = CFG.photo.enable
-PHOTO_SAVE_DIR       = CFG.paths.photo_dir
-PHOTO_QUALITY        = CFG.photo.quality
-SHOW_PHOTO_COUNT     = CFG.photo.show_count
+# ログ（イベント・セッション情報・処理時間・ヘルス・count.txt）
+ENABLE_LOGS    = CFG.logs.enable
+LOG_DIR        = CFG.paths.log_dir                 # 日付フォルダの親
+LOG_KEEP_DAYS  = CFG.logs.keep_days                # 0 = 消さない
 
 # 録画（描画前の映像（反転済み）を保存し、フレームごとの時刻を CSV に残す）
 # 動画の FPS は TRACKER_FPS を書き込むが、正確な時刻は CSV の timestamp を使うこと。
 ENABLE_RECORDING   = CFG.recording.enable
-RECORD_DIR         = CFG.paths.record_dir
+RECORD_DIR         = CFG.paths.record_dir           # 日付フォルダの親
+RECORD_KEEP_DAYS   = CFG.recording.keep_days        # 0 = 消さない
 RECORD_SEGMENT_SEC = CFG.recording.segment_sec   # 電源が落ちたとき失うのは書き込み中の1ファイルだけ
 RECORD_MIN_FREE_GB = CFG.recording.min_free_gb   # これを下回ったら録画を止める（ログの保存先を守るため）
 RECORD_QUEUE_SIZE  = CFG.recording.queue_size    # 保存待ちフレームの上限。超えた分は保存しない
 
-# 再生モードでは録画・写真を作らない
+# 再生モードでは録画しない
 if REPLAY_FILES:
-    ENABLE_RECORDING     = False
-    ENABLE_PHOTO_CAPTURE = False
+    ENABLE_RECORDING = False
+
+LOG_SESSION_DIR = storage.session_dir(LOG_DIR, SESSION_START, replay=bool(REPLAY_FILES))
+REC_SESSION_DIR = storage.session_dir(RECORD_DIR, SESSION_START)
+
+def log_path(name):
+    """このセッションのログファイルのパス（ログ OFF なら None）"""
+    return os.path.join(LOG_SESSION_DIR, name) if ENABLE_LOGS else None
 
 OVERRIDES = CFG.overrides      # 今回だけ変えた設定（画面の「今回だけ変えて起動」または --set）
 
@@ -243,9 +252,10 @@ MODEL_NAME     = YOLO_MODEL                                   # 表示・ログ�
 REID_MODEL     = os.path.splitext(os.path.basename(REID_HEF_PATH))[0]
 print(f"Hailo チップ: {HAILO_ARCH} / 検出: {YOLO_MODEL} / Re-ID: {REID_MODEL}")
 
-_mode_tag   = "replay_" if REPLAY_FILES else ""
-EVENT_LOG   = os.path.join(LOG_DIR, f"events_{_mode_tag}{SESSION_TAG}.csv")
-SESSION_LOG = os.path.join(LOG_DIR, f"session_{_mode_tag}{SESSION_TAG}.json")
+EVENT_LOG   = log_path("events.csv")
+SESSION_LOG = log_path("session.json")
+COUNT_LOG   = log_path("count.txt")      # 従来の形式（乗車・降車のみ）。ライブのときだけ
+HEALTH_LOG  = log_path("health.csv") if CFG.health.log else None
 
 # ============================================================
 # 7. カウント管理変数
@@ -260,7 +270,6 @@ counter = PassengerCounter(CounterConfig(
 ))
 recent_events            = deque(maxlen=8)    # 画面・ブラウザ表示用
 track_history            = {}                 # 軌跡描画用（tracker_id ごと）
-photo_count              = 0
 recorder                 = None               # 録画（main() で開始）
 fps_counter              = deque(maxlen=30)
 last_frame_time          = time.time()
@@ -287,7 +296,7 @@ session_info      = None              # セッションJSON の中身（終了�
 # ============================================================
 # 7.5 処理時間計測用変数
 # ============================================================
-TIMING_LOG_PATH = os.path.join(LOG_DIR, f"timing_{_mode_tag}{SESSION_TAG}.csv")   # セッションごと（比べるため）
+TIMING_LOG_PATH = log_path("timing.csv")   # セッションごと（比べるため）
 timing_det      = deque(maxlen=300)   # 検出 (ms)
 timing_trk      = deque(maxlen=300)   # 追跡+Re-ID (ms)
 timing_zone     = deque(maxlen=300)   # ゾーン判定+描画 (ms)
@@ -295,10 +304,11 @@ timing_total    = deque(maxlen=300)   # フレーム全体 (ms)
 timing_file     = None                # CSVファイルハンドル
 
 def init_timing_log():
-    """処理時間ログCSVを初期化"""
+    """処理時間ログCSVを初期化（ログ OFF なら何もしない。画面のサマリーは出す）"""
     global timing_file
-    if os.path.dirname(TIMING_LOG_PATH):
-        os.makedirs(os.path.dirname(TIMING_LOG_PATH), exist_ok=True)
+    if TIMING_LOG_PATH is None:
+        return
+    os.makedirs(os.path.dirname(TIMING_LOG_PATH), exist_ok=True)
     timing_file = open(TIMING_LOG_PATH, "w", encoding="utf-8")
     timing_file.write("frame,det_ms,trk_reid_ms,zone_ms,total_ms,num_det,num_track,fps,rec\n")
     timing_file.flush()
@@ -421,64 +431,13 @@ def apply_flip(frame: np.ndarray) -> np.ndarray:
     return frame
 
 # ============================================================
-# 12. 写真保存機能
-# ============================================================
-def setup_photo_directory():
-    if ENABLE_PHOTO_CAPTURE:
-        try:
-            os.makedirs(PHOTO_SAVE_DIR, exist_ok=True)
-            print(f"写真保存先: {PHOTO_SAVE_DIR}")
-            return True
-        except Exception as e:
-            print(f"写真ディレクトリ作成エラー: {e}")
-            return False
-    return True
-
-# 写真は乗降が確定したときに、境界を越えた瞬間・消えた瞬間のフレームを保存する。
-# 保存は別スレッドで行い、メインループを止めない。
-photo_queue = queue.Queue(maxsize=50)
-
-def photo_worker():
-    global photo_count
-    while True:
-        frame, filepath = photo_queue.get()
-        try:
-            ok = cv2.imwrite(filepath, frame, [
-                cv2.IMWRITE_JPEG_QUALITY,     PHOTO_QUALITY,
-                cv2.IMWRITE_JPEG_OPTIMIZE,    1,
-                cv2.IMWRITE_JPEG_PROGRESSIVE, 1
-            ])
-            if ok:
-                photo_count += 1
-                print(f"✓ 写真保存: {os.path.basename(filepath)}")
-            else:
-                print(f"✗ 写真保存失敗: {filepath}")
-        except Exception as e:
-            print(f"写真保存エラー: {e}")
-        finally:
-            photo_queue.task_done()
-
-def save_event_photo(ev):
-    if not ENABLE_PHOTO_CAPTURE or ev.frame is None:
-        return
-    prefix = "entry" if ev.type == "entry" else "exit"
-    ts     = datetime.datetime.fromtimestamp(ev.timestamp)
-    name   = (f"{prefix}_{ts.strftime('%Y%m%d_%H%M%S')}_{ts.microsecond // 1000:03d}"
-              f"_P{ev.person_id:03d}_E{ev.event_id:05d}.jpg")
-    try:
-        photo_queue.put_nowait((ev.frame, os.path.join(PHOTO_SAVE_DIR, name)))
-    except queue.Full:
-        print("⚠ 写真保存キューが満杯のためスキップ")
-
-# ============================================================
 # 12.5 録画機能
 # ============================================================
 class Recorder:
     """描画前のフレームと、その時刻を別スレッドで保存する"""
 
-    def __init__(self, out_dir, tag, fps, segment_sec, min_free_gb, queue_size):
-        self.out_dir        = out_dir
-        self.tag            = tag
+    def __init__(self, out_dir, fps, segment_sec, min_free_gb, queue_size):
+        self.out_dir        = out_dir          # このセッションのフォルダ（recordings/<日付>/<時刻>/）
         self.fps            = fps
         self.segment_sec    = segment_sec
         self.min_free_bytes = int(min_free_gb * 1024 ** 3)
@@ -496,7 +455,12 @@ class Recorder:
         self._thread        = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
-        os.makedirs(self.out_dir, exist_ok=True)
+        try:
+            os.makedirs(self.out_dir, exist_ok=True)
+        except OSError as e:
+            print(f"✗ 録画フォルダを作れません: {self.out_dir}（{e}）。録画しません")
+            self.active = False
+            return
         if not self._enough_space():
             print(f"⚠ 空き容量が {RECORD_MIN_FREE_GB}GB 未満のため録画しません")
             self.active = False
@@ -532,7 +496,7 @@ class Recorder:
             self.active = False
             return False
         self._seg_index += 1
-        base = os.path.join(self.out_dir, f"rec_{self.tag}_{self._seg_index:03d}")
+        base = os.path.join(self.out_dir, f"rec_{self._seg_index:03d}")
         h, w = frame.shape[:2]
         writer = cv2.VideoWriter(base + ".mp4", cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h))
         if not writer.isOpened():
@@ -613,9 +577,11 @@ def fmt_time(t):
     return d.strftime("%Y-%m-%d %H:%M:%S.") + f"{d.microsecond // 1000:03d}"
 
 def init_event_log():
-    """イベントログ（CSV）とセッション情報（JSON）を作成"""
+    """イベントログ（CSV）とセッション情報（JSON）を作成（ログ OFF なら何もしない）"""
     global event_file, event_writer, session_info
-    os.makedirs(LOG_DIR, exist_ok=True)
+    if not ENABLE_LOGS:
+        return
+    os.makedirs(LOG_SESSION_DIR, exist_ok=True)
     event_file   = open(EVENT_LOG, "w", encoding="utf-8", newline="")
     event_writer = csv.DictWriter(event_file, fieldnames=EVENT_FIELDS)
     event_writer.writeheader()
@@ -637,8 +603,8 @@ def init_event_log():
         "exit_confirm_area_sec": EXIT_CONFIRM_AREA_SEC, "exit_confirm_mid_sec": EXIT_CONFIRM_MID_SEC,
         "stable_frames": STABLE_FRAMES, "match_delay_sec": MATCH_DELAY_SEC,
         "reid_match_thresh": REID_MATCH_THRESH, "gallery_ttl_sec": GALLERY_TTL_SEC,
-        "event_log": os.path.basename(EVENT_LOG),
-        "recording": ENABLE_RECORDING, "record_dir": RECORD_DIR,
+        "log_dir": LOG_SESSION_DIR,
+        "recording": ENABLE_RECORDING, "record_dir": REC_SESSION_DIR if ENABLE_RECORDING else None,
         "record_segment_sec": RECORD_SEGMENT_SEC,
         "config_mode": CFG.mode,
         "config": CFG.values,          # 実際に使った最終値（モード・今回だけの変更を適用した後）
@@ -668,7 +634,7 @@ def close_event_log():
 EVENT_ICON = {"entry": "🚪", "exit": "👋", "exit_cancel": "↩", "reappear": "🔁"}
 
 def handle_event(ev):
-    """イベントをログ・コンソール・画面表示・写真に反映"""
+    """イベントをログ・コンソール・画面表示に反映"""
     if event_writer:
         event_writer.writerow({
             "event_id": ev.event_id, "type": ev.type,
@@ -697,16 +663,15 @@ def handle_event(ev):
         f"{datetime.datetime.fromtimestamp(ev.timestamp).strftime('%H:%M:%S')} {msg}")
 
     # 従来の count.txt（乗車・降車のみ、同じ形式）。再生モードでは書かない
-    if ev.type in ("entry", "exit") and not REPLAY_FILES:
+    if ev.type in ("entry", "exit") and COUNT_LOG and not REPLAY_FILES:
         action = "Entry" if ev.type == "entry" else "Exit"
         now_str = datetime.datetime.fromtimestamp(ev.timestamp).strftime("%Y-%m-%d %H:%M:%S")
         try:
-            with open(os.path.join(LOG_DIR, "count.txt"), "a", encoding="utf-8") as f:
+            with open(COUNT_LOG, "a", encoding="utf-8") as f:
                 f.write(f"{now_str} - {action} ID:{ev.person_id:03d} "
                         f"(Current: {counter.current_count}人)\n")
         except Exception as e:
             print(f"ログ保存エラー: {e}")
-        save_event_photo(ev)
 
 # ============================================================
 # 15. ネットワーク
@@ -813,7 +778,6 @@ def index():
                     document.getElementById('entry-value').textContent   = data.entry;
                     document.getElementById('exit-value').textContent    = data.exit;
                     document.getElementById('current-value').textContent = data.current;
-                    document.getElementById('photos-value').textContent  = data.photos;
                     document.getElementById('fps-value').textContent     = data.fps;
                 });
                 fetch('/timing').then(r => r.json()).then(data => {
@@ -854,10 +818,6 @@ def index():
                     <div class="stat-item">
                         <div class="stat-value" id="current-value">-</div>
                         <div class="stat-label">現在</div>
-                    </div>
-                    <div class="stat-item" style="__PHOTO_STYLE__">
-                        <div class="stat-value" id="photos-value">-</div>
-                        <div class="stat-label">写真</div>
                     </div>
                     <div class="stat-item">
                         <div class="stat-value" id="fps-value">-</div>
@@ -908,9 +868,7 @@ def index():
     </body>
     </html>
     '''
-    # 写真枚数の表示切り替え（SHOW_PHOTO_COUNT）
-    photo_style = "" if SHOW_PHOTO_COUNT else "display:none"
-    return html.replace("__PHOTO_STYLE__", photo_style).replace("__MODEL_NAME__", MODEL_NAME).replace("__HAILO_ARCH__", HAILO_ARCH)
+    return html.replace("__MODEL_NAME__", MODEL_NAME).replace("__HAILO_ARCH__", HAILO_ARCH)
 
 @app.route('/stats')
 def stats():
@@ -919,7 +877,6 @@ def stats():
         'entry':   counter.entry_count,
         'exit':    counter.exit_count,
         'current': counter.current_count,
-        'photos':  photo_count,
         'fps':     f"{current_fps:.1f}"
     })
 
@@ -1211,7 +1168,7 @@ def process_frame(frame, timestamp=None):
             tracker_id=t.track_id, box=(x1, y1, x1 + w_box, y1 + h_box),
             smooth_feat=getattr(t, "smooth_feat", None),
             curr_feat=getattr(t, "curr_feat", None)))
-    for ev in counter.update(current_time, w, h, observations, frame=frame):
+    for ev in counter.update(current_time, w, h, observations):
         handle_event(ev)
     g = counter.last_geometry
 
@@ -1324,38 +1281,28 @@ def print_summary():
     print(f"  総乗車数  : {counter.entry_count}人")
     print(f"  総降車数  : {counter.exit_count}人")
     print(f"  現在の在車: {counter.current_count}人")
-    print(f"  イベントログ: {EVENT_LOG}")
+    print(f"  ログ      : {LOG_SESSION_DIR if ENABLE_LOGS else 'OFF（書いていません）'}")
     print(f"  総フレーム: {frame_count}")
     if OVERRIDES:
         print(f"  今回だけ変えた設定: {OVERRIDES}")
-    if ENABLE_PHOTO_CAPTURE:
-        photo_queue.join()   # 保存待ちの写真を書き終えてから集計
-        print(f"  撮影枚数  : {photo_count}枚")
-        if photo_count > 0:
-            print(f"  保存場所  : {PHOTO_SAVE_DIR}")
-            try:
-                total_size = sum(
-                    os.path.getsize(os.path.join(PHOTO_SAVE_DIR, f))
-                    for f in os.listdir(PHOTO_SAVE_DIR) if f.endswith('.jpg')
-                )
-                print(f"  総サイズ  : {total_size/1024/1024:.2f} MB")
-            except:
-                pass
 
 # ============================================================
 # 18. メイン実行
 # ============================================================
 def main():
-    global ENABLE_PHOTO_CAPTURE, flask_ready, server_url, recorder, health_monitor
+    global flask_ready, server_url, recorder, health_monitor
 
     print("=" * 60)
     print("入退室カウンター [計測版]" + ("  ▶ 再生モード" if REPLAY_FILES else ""))
     print(f"(YOLO11 + BoT-SORT on Raspberry Pi 5 + {HAILO_ARCH})")
     print("=" * 60)
     print(f"モデル: {MODEL_NAME}  Re-ID: {REID_MODEL}（常時）")
-    print(f"写真撮影: {'ON' if ENABLE_PHOTO_CAPTURE else 'OFF'}  録画: {'ON' if ENABLE_RECORDING else 'OFF'}"
+    print(f"ログ: {'ON' if ENABLE_LOGS else 'OFF'}  録画: {'ON' if ENABLE_RECORDING else 'OFF'}"
           f"  web配信: {'ON' if WEB_STREAM else 'OFF'}")
-    print(f"処理時間ログ: {TIMING_LOG_PATH}")
+    if ENABLE_LOGS:
+        print(f"ログの保存先: {LOG_SESSION_DIR}")
+    if ENABLE_RECORDING:
+        print(f"録画の保存先: {REC_SESSION_DIR}")
     config_loader.print_loaded(CFG, HAILO_ARCH)
     if REPLAY_FILES:
         print("再生するファイル:")
@@ -1363,9 +1310,19 @@ def main():
             print(f"  {f}")
     print("=" * 60)
 
-    if not setup_photo_directory():
-        ENABLE_PHOTO_CAPTURE = False
-    threading.Thread(target=photo_worker, daemon=True).start()
+    if not ENABLE_LOGS:
+        print("⚠" * 30)
+        print("⚠ ログ: OFF  乗降イベントを記録しません。通信部分（comm）は乗降客数を送れません")
+        print("⚠" * 30)
+
+    # 古い日付フォルダを消す（保存期間。0 = 消さない。今ある平置きのファイルには触らない）
+    removed = storage.cleanup_old_date_dirs(LOG_DIR, LOG_KEEP_DAYS)
+    if removed:
+        print(f"🗑 ログの保存期間（{LOG_KEEP_DAYS}日）を過ぎたフォルダを消しました: {', '.join(removed)}")
+    if not REPLAY_FILES:                    # 再生のときは、再生する録画を消さないよう録画は消さない
+        removed = storage.cleanup_old_date_dirs(RECORD_DIR, RECORD_KEEP_DAYS)
+        if removed:
+            print(f"🗑 録画の保存期間（{RECORD_KEEP_DAYS}日）を過ぎたフォルダを消しました: {', '.join(removed)}")
 
     # 処理時間ログ・イベントログ初期化
     init_timing_log()
@@ -1373,7 +1330,7 @@ def main():
 
     # 録画開始（起動している間ずっと録画）
     if ENABLE_RECORDING:
-        recorder = Recorder(RECORD_DIR, SESSION_TAG, TRACKER_FPS,
+        recorder = Recorder(REC_SESSION_DIR, TRACKER_FPS,
                             RECORD_SEGMENT_SEC, RECORD_MIN_FREE_GB, RECORD_QUEUE_SIZE)
         recorder.start()
 
@@ -1382,7 +1339,7 @@ def main():
         from health import HealthMonitor
         health_monitor = HealthMonitor(
             app_state, interval_sec=CFG.health.interval_sec,
-            log_path=os.path.join(LOG_DIR, f"health_{SESSION_TAG}.csv") if CFG.health.log else None,
+            log_path=HEALTH_LOG,
             log_pi_power=CFG.health.log_pi_power, min_free_gb=RECORD_MIN_FREE_GB)
         health_monitor.start()
 
@@ -1414,7 +1371,8 @@ def main():
         print(f"✓ アクセスURL: {server_url}")
         print(f"✓ 状態ページ: {server_url}status（映像なし・軽い。普段の確認はこちら）")
     else:
-        print("✓ web配信: OFF（映像は出しません。結果は events.csv に記録）")
+        print("✓ web配信: OFF（映像は出しません。結果は events.csv に記録）" if ENABLE_LOGS
+              else "✓ web配信: OFF（映像は出しません）")
     print("=" * 60)
     print("操作方法:")
     print("  Ctrl+C : プログラム終了 (サマリー表示)")
@@ -1464,7 +1422,7 @@ def main():
             print(f"  録画: {recorder.recorded}フレーム保存 / {recorder.dropped}フレーム保存できず"
                   + (f"（{recorder.dropped / total:.1%}）" if total else ""))
             for name in recorder.segments:
-                print(f"    {os.path.join(RECORD_DIR, name)}")
+                print(f"    {os.path.join(recorder.out_dir, name)}")
         close_event_log()
         model.close()
         # Hailo の使用権を返す（返さないと hailort.service に残り、次回起動時に

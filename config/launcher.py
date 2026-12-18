@@ -24,10 +24,12 @@ if __name__ == "__main__":     # 単体起動のときはプロジェクトフ�
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import loader
+import storage
 from config.schema import FIELDS, SECTION_TITLES, TOGGLES, DEFAULT_MODES
 
 PAGE_TITLES = {"basic": "基本", "detail": "詳細", "replay": "再生"}
-REC_RE = re.compile(r"^rec_(\d{8}_\d{6})_(\d{3})\.mp4$")
+REC_RE = re.compile(r"^rec_(\d{8}_\d{6})_(\d{3})\.mp4$")    # 平置き（2026-12-18 より前）
+SEG_RE = re.compile(r"^rec_\d{3}\.mp4$")                        # recordings/<日付>/<時刻>/rec_001.mp4
 
 
 # ============================================================
@@ -55,16 +57,30 @@ def pad(s, width):
 # ============================================================
 # 録画の一覧（再生ページ）
 # ============================================================
+def _has_times(path):
+    return os.path.exists(os.path.splitext(path)[0] + "_frames.csv")
+
+
 def list_sessions(record_dir):
-    """record_dir の録画をセッション（同じ日時タグ）ごとにまとめる。新しい順"""
+    """record_dir の録画をセッションごとにまとめる。新しい順。
+    新しい形（<日付>/<時刻>/rec_001.mp4）と、古い平置き（rec_<日時>_001.mp4）の両方を読む"""
     if not os.path.isdir(record_dir):
         return []
     groups = {}
     for name in sorted(os.listdir(record_dir)):
-        m = REC_RE.match(name)
         path = os.path.join(record_dir, name)
-        if m and os.path.exists(os.path.splitext(path)[0] + "_frames.csv"):
+        m = REC_RE.match(name)
+        if m and _has_times(path):
             groups.setdefault(m.group(1), []).append(path)
+        elif storage.DATE_RE.match(name) and os.path.isdir(path):
+            for tname in sorted(os.listdir(path)):
+                tdir = os.path.join(path, tname)
+                if not (re.fullmatch(r"\d{6}", tname) and os.path.isdir(tdir)):
+                    continue
+                files = [os.path.join(tdir, f) for f in sorted(os.listdir(tdir))
+                         if SEG_RE.match(f) and _has_times(os.path.join(tdir, f))]
+                if files:
+                    groups[name.replace("-", "") + "_" + tname] = files
     sessions = []
     for tag, files in groups.items():
         sessions.append(SimpleNamespace(tag=tag, files=files, seconds=_duration(files)))

@@ -31,9 +31,9 @@ class Field:
         return f"{self.section}.{self.key}"
 
 
-def _num(section, key, type_, default, label, step, low, high, page="detail", help=""):
+def _num(section, key, type_, default, label, step, low, high, page="detail", help="", display=None):
     return Field(section, key, type_, default, label, page=page, help=help,
-                 step=step, low=low, high=high)
+                 step=step, low=low, high=high, display=display)
 
 
 def _bool(section, key, default, label, page="detail", help="", toggle=False):
@@ -112,9 +112,18 @@ FIELDS = [
     _bool("live", "web_stream", True, "web配信", page="basic", toggle=True,
           help="ブラウザに映像と統計を出す。OFF なら web サーバを起動せず、描画も省く"),
 
+    # ── [logs]（docs/recording_rotation_spec.md） ─────────────
+    _bool("logs", "enable", True, "ログ", page="basic",
+          help="乗降イベント・設定・処理時間・ヘルスを data/logs/<日付>/<時刻>/ に書く。"
+               "OFF にすると通信部分（comm）が乗降客数を送れない"),
+    _num("logs", "keep_days", int, 7, "ログの保存期間(日)", 1, 0, 3650, page="basic", display={0: "0（消さない）"},
+         help="起動したときに、この日数より前の日付フォルダを消す。0 = 消さない"),
+
     # ── [recording] ───────────────────────────────────────
     _bool("recording", "enable", False, "録画", page="basic", toggle=True,
-          help="描画前の映像とフレームごとの時刻を保存する"),
+          help="描画前の映像とフレームごとの時刻を data/recordings/<日付>/<時刻>/ に保存する"),
+    _num("recording", "keep_days", int, 0, "録画の保存期間(日)", 1, 0, 3650, page="basic", display={0: "0（消さない）"},
+         help="起動したときに、この日数より前の日付フォルダを消す。0 = 消さない（再生のときは消さない）"),
     _num("recording", "segment_sec", int, 300, "録画1ファイルの長さ(秒)", 60, 60, 1800),
     _num("recording", "min_free_gb", float, 2.0, "録画を止める空き容量(GB)", 0.5, 0.5, 50),
     _num("recording", "queue_size", int, 40, "録画の保存待ち上限(フレーム)", 10, 10, 200),
@@ -123,13 +132,8 @@ FIELDS = [
     _bool("health", "enable", True, "ヘルス監視", page="basic", toggle=True,
           help="電源・温度・CPU・カメラ・録画を監視して記録する（状態ページ /status に表示）"),
     _num("health", "interval_sec", int, 5, "ヘルスの記録間隔(秒)", 1, 1, 60),
-    _bool("health", "log", True, "ヘルスを CSV に記録", help="health_<日時>.csv に記録する"),
+    _bool("health", "log", True, "ヘルスを CSV に記録", help="ログのフォルダの health.csv に記録する（ログ OFF なら記録しない）"),
     _bool("health", "log_pi_power", False, "Pi本体の電力も記録", help="CSV にだけ残す（画面には出さない）"),
-
-    # ── [photo] ───────────────────────────────────────────
-    _bool("photo", "enable", False, "乗降写真の保存", help="動画があるので既定 OFF"),
-    _num("photo", "quality", int, 95, "写真の JPEG 品質", 5, 50, 100),
-    _bool("photo", "show_count", False, "写真枚数をブラウザに表示"),
 
     # ── [launch] ──────────────────────────────────────────
     _bool("launch", "open_browser", True, "ブラウザを自動で開く", toggle=True,
@@ -138,17 +142,20 @@ FIELDS = [
     # ── [paths]（手編集。プロジェクトフォルダ基準の相対パス、または絶対パス） ──
     Field("paths", "record_dir", str, "data/recordings", "録画の保存先", page="hidden"),
     Field("paths", "log_dir", str, "data/logs", "ログの保存先", page="hidden"),
-    Field("paths", "photo_dir", str, "data/entry_photos", "写真の保存先", page="hidden"),
 ]
 
 FIELD_MAP = {(f.section, f.key): f for f in FIELDS}
+
+# 廃止した項目（config.toml に残っていてもエラーにせず、警告して無視する。保存すると消える）
+REMOVED_SECTIONS = {"photo": "写真の機能は廃止しました（録画で代わりになるため）"}
+REMOVED_KEYS = {("paths", "photo_dir"): "写真の機能は廃止しました"}
 SECTIONS = list(dict.fromkeys(f.section for f in FIELDS))   # 出てくる順
 TOGGLES = [f for f in FIELDS if f.toggle]
 
 SECTION_TITLES = {
     "mode": "モード", "model": "モデル", "zone": "ゾーン", "camera": "カメラ",
     "tracking": "追跡・乗降判定", "botsort": "BoT-SORT", "live": "表示",
-    "recording": "録画", "health": "ヘルス監視", "photo": "写真", "launch": "起動", "paths": "保存先（手編集）",
+    "logs": "ログ", "recording": "録画", "health": "ヘルス監視", "launch": "起動", "paths": "保存先（手編集）",
 }
 
 # 既定のモード（運用トグルだけを上書きする。docs/config_spec.md §4.2）
@@ -195,6 +202,21 @@ def mode_header(name, section):
     return f"[modes.{name}.{section}]"
 
 
+def field_comment(f):
+    """テンプレで項目の上に書く説明の行"""
+    note = f.label + (f"。{f.help}" if f.help else "")
+    if f.step is not None:
+        note += f"（{f.low}〜{f.high}）"
+    elif f.choices and f.type is not bool:
+        note += "（" + " / ".join(str(c) for c in f.choices) + "）"
+    return f"# {note}"
+
+
+def section_comment(section):
+    """テンプレでセクションの上に書く見出しの行"""
+    return f"# ── {SECTION_TITLES.get(section, section)} " + "─" * 30
+
+
 def template(base=None, modes=None):
     """コメント付きの config.toml を作る（無いときに書き出す）"""
     base = base or defaults()
@@ -207,17 +229,12 @@ def template(base=None, modes=None):
         "",
     ]
     for section in SECTIONS:
-        lines.append(f"# ── {SECTION_TITLES.get(section, section)} " + "─" * 30)
+        lines.append(section_comment(section))
         lines.append(f"[{section}]")
         for f in FIELDS:
             if f.section != section:
                 continue
-            note = f.label + (f"。{f.help}" if f.help else "")
-            if f.step is not None:
-                note += f"（{f.low}〜{f.high}）"
-            elif f.choices and f.type is not bool:
-                note += "（" + " / ".join(str(c) for c in f.choices) + "）"
-            lines.append(f"# {note}")
+            lines.append(field_comment(f))
             lines.append(f"{f.key} = {toml_value(base[section][f.key])}")
         lines.append("")
 

@@ -290,8 +290,36 @@ cd ~/bus-passenger-counting
 スクリプトで何通りも試すとき用（普段は設定画面で十分）:
 
 ```bash
-python3 counter_record.py --replay data/recordings/rec_*.mp4 --set tracking.reid_match_thresh=0.8
+python3 counter_record.py --replay data/recordings/2026-12-18/143220/rec_*.mp4 --set tracking.reid_match_thresh=0.8
 ```
+
+### ログと録画の保存先・保存期間
+
+起動するたびに、起動した日時のフォルダに保存する（`docs/recording_rotation_spec.md`）。
+
+```
+data/logs/2026-12-18/143220/          ← 1回の起動 = 1フォルダ（再生は 143220_replay/）
+    events.csv    乗降イベント（通信部分 comm はこれを読んで送る）
+    session.json  その回の設定・モデル・開始/終了時刻・カウント・ヘルスの要約
+    timing.csv    フレームごとの処理時間
+    health.csv    ヘルス監視の記録
+    count.txt     従来の形式（乗車・降車のみ）
+data/recordings/2026-12-18/143220/    ← 録画 ON のとき
+    rec_001.mp4, rec_001_frames.csv, rec_002.mp4, ...
+```
+
+| 設定（`config.toml`） | 既定 | 意味 |
+|---|---|---|
+| `logs.enable` | `true` | ログを書く。OFF にすると何も書かない（**comm が乗降客数を送れなくなる**ので、起動時に警告を出す） |
+| `logs.keep_days` | `7` | 起動したときに、この日数より前の日付フォルダを消す。`0` = 消さない |
+| `recording.enable` | `false` | 録画する（モード field_trial では ON） |
+| `recording.keep_days` | `0` | ログと同じ。`0` = 消さない。再生のときは録画を消さない |
+
+- 消すのは `YYYY-MM-DD` の名前のフォルダだけ。それ以外のファイルやフォルダには触らない。
+- 2026-12-18 より前の平置きのログ・録画と写真は `data/archive/` に移した（自動では消さない）。
+  古い録画の再生は `--replay data/archive/recordings/rec_<日時>_*.mp4`、
+  古いセッションとの比較は `python3 tools/compare_sessions.py --log-dir data/archive/logs <タグ>`。
+- 写真の機能は廃止した（録画で代わりになるため）。`config.toml` に `[photo]` が残っていても警告を出して無視する。設定画面で保存すると消える。
 
 ブラウザで表示される URL を開くと映像とカウントが見られる。終了は Ctrl+C（Ctrl+Z は使わない）。
 
@@ -310,7 +338,9 @@ python3 tools/compare_sessions.py --last 2     # 新しい順に2つのセッシ
 録画データ（`data/`）は git に入っていないので、別の Pi の録画で再生したいときはコピーする:
 
 ```bash
-scp yaslab@<元の Pi>:~/bus-passenger-counting/data/recordings/rec_XXXX.mp4 ~/bus-passenger-counting/data/recordings/
+# セッションのフォルダごとコピーする（mp4 と _frames.csv の両方が要る）
+mkdir -p ~/bus-passenger-counting/data/recordings/2026-12-18
+scp -r yaslab@<元の Pi>:~/bus-passenger-counting/data/recordings/2026-12-18/143220 ~/bus-passenger-counting/data/recordings/2026-12-18/
 ```
 
 ## フォルダ構成
@@ -320,6 +350,7 @@ bus-passenger-counting/
 ├── counter_record.py   メイン
 ├── counting.py         乗降判定ロジック
 ├── health.py           ヘルス監視（電源・温度・CPU・カメラ・録画）
+├── storage.py          ログ・録画の保存先（日付フォルダ）と古いフォルダの削除
 ├── config/             設定（config.toml の読み込み・設定画面）
 ├── config.toml         設定ファイル（Pi ごと・git 管理外。無ければ自動で作られる）
 ├── hailo_reid.py       Hailo 上の Re-ID
@@ -329,9 +360,9 @@ bus-passenger-counting/
 │   ├── hailo8l/        AI HAT+ 13 TOPS 用（yolov11n/s, Re-ID 512 次元）
 │   └── imx500/         AI カメラ（IMX500）用 yolo11n（自前で変換したもの）
 ├── data/               実行時の出力（git 管理外）
-│   ├── logs/           イベント・セッション・処理時間・ヘルスのログ
-│   ├── recordings/     録画（mp4 + フレーム時刻 csv）
-│   └── entry_photos/   乗車時の写真
+│   ├── logs/           ログ（<日付>/<時刻>/ に events.csv など）
+│   ├── recordings/     録画（<日付>/<時刻>/ に mp4 + フレーム時刻 csv）
+│   └── archive/        2026-12-18 より前の平置きのログ・録画・写真（この Pi のみ）
 ├── docs/               仕様メモ
 ├── tools/              補助スクリプト（compare_sessions.py など）
 ├── old/                旧スクリプト

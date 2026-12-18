@@ -10,6 +10,8 @@ tools/compare_sessions.py
   python3 tools/compare_sessions.py --skip 120 ...        # 最初の120フレーム（起動直後）を除く（既定 60）
 
 人が映っているフレーム（トラック数 > 0）と映っていないフレームは重さが違うので、分けて出す。
+タグは起動した日時（YYYYMMDD_HHMMSS）。ログの新しい形（data/logs/<日付>/<時刻>/）と
+古い平置き（timing_<タグ>.csv など）の両方を読む。
 """
 
 import argparse
@@ -23,10 +25,19 @@ PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_DIR = os.path.join(PROJECT_DIR, "data", "logs")
 
 
+NEW_NAMES = {"session": "session.json", "timing": "timing.csv", "health": "health.csv"}
+
+
 def find_files(tag, log_dir):
     """タグ（例 20261211_161056）から session / timing / health のファイルを探す"""
+    d, t = tag.split("_")
+    for name in (t, t + "_replay"):                       # 新しい形: <日付>/<時刻>[_replay]/
+        sdir = os.path.join(log_dir, f"{d[:4]}-{d[4:6]}-{d[6:]}", name)
+        if os.path.isdir(sdir):
+            return {k: (os.path.join(sdir, f) if os.path.exists(os.path.join(sdir, f)) else None)
+                    for k, f in NEW_NAMES.items()}
     out = {}
-    for kind in ("session", "timing", "health"):
+    for kind in ("session", "timing", "health"):            # 古い平置き
         hits = sorted(glob.glob(os.path.join(log_dir, f"{kind}_{tag}.*"))
                       + glob.glob(os.path.join(log_dir, f"{kind}_replay_{tag}.*")))
         out[kind] = hits[0] if hits else None
@@ -64,7 +75,7 @@ def pct(v, p):
 def summarize(tag, log_dir, skip):
     files = find_files(tag, log_dir)
     if not files["timing"]:
-        raise SystemExit(f"処理時間ログが見つかりません: {tag}（{log_dir} の timing_{tag}.csv）"
+        raise SystemExit(f"処理時間ログが見つかりません: {tag}（{log_dir} の <日付>/<時刻>/timing.csv か timing_{tag}.csv）"
                          "\n  ※ 2026-12-11 より前のライブは timing_log.csv に上書きされていたので比べられません")
     sess = json.load(open(files["session"], encoding="utf-8")) if files["session"] else {}
     cfg = sess.get("config", {})
@@ -123,9 +134,16 @@ def main():
 
     tags = list(args.tags)
     if args.last:
-        paths = sorted(glob.glob(os.path.join(args.log_dir, "timing_*.csv")), key=os.path.getmtime)
+        paths = sorted(glob.glob(os.path.join(args.log_dir, "timing_*.csv"))
+                       + glob.glob(os.path.join(args.log_dir, "*-*-*", "*", "timing.csv")),
+                       key=os.path.getmtime)
         for p in paths[-args.last:]:
-            tags.append(os.path.basename(p)[len("timing_"):-len(".csv")].replace("replay_", ""))
+            if os.path.basename(p) == "timing.csv":       # <日付>/<時刻>[_replay]/timing.csv
+                sdir = os.path.dirname(p)
+                date = os.path.basename(os.path.dirname(sdir)).replace("-", "")
+                tags.append(date + "_" + os.path.basename(sdir).replace("_replay", ""))
+            else:
+                tags.append(os.path.basename(p)[len("timing_"):-len(".csv")].replace("replay_", ""))
     if not tags:
         ap.error("セッションのタグか --last N を指定してください")
 

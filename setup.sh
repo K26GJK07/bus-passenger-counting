@@ -180,7 +180,7 @@ fi
 # ------------------------------------------------------------
 # 4. 出力フォルダ
 # ------------------------------------------------------------
-mkdir -p "$PROJECT_DIR/data/logs" "$PROJECT_DIR/data/recordings" "$PROJECT_DIR/data/entry_photos"
+mkdir -p "$PROJECT_DIR/data/logs" "$PROJECT_DIR/data/recordings"
 
 echo
 echo "============================================================"

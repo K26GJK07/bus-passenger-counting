@@ -10,6 +10,9 @@ import tomllib
 from types import SimpleNamespace
 
 from config.schema import (FIELDS, FIELD_MAP, SECTIONS, TOGGLES, DEFAULT_MODES,
+                           REMOVED_SECTIONS, REMOVED_KEYS,
+                           field_comment as schema_field_comment,
+                           section_comment as schema_section_comment,
                            defaults, toml_value, template, mode_header)
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -116,11 +119,19 @@ def normalize(raw):
     for section, table in raw.items():
         if section == "modes":
             continue
+        if section in REMOVED_SECTIONS:
+            warnings.append((None, f"[{section}] は無視します: {REMOVED_SECTIONS[section]}"
+                                   "（設定画面で保存すると config.toml から消えます）"))
+            continue
         if section not in SECTIONS or not isinstance(table, dict):
             errors.append((None, f"未知のセクション [{section}]"))
             continue
         for key, v in table.items():
             f = FIELD_MAP.get((section, key))
+            if (section, key) in REMOVED_KEYS:
+                warnings.append((None, f"{section}.{key} は無視します: {REMOVED_KEYS[(section, key)]}"
+                                       "（設定画面で保存すると config.toml から消えます）"))
+                continue
             if f is None:
                 errors.append((None, f"未知のキー {section}.{key}"))
                 continue
@@ -235,7 +246,7 @@ def build(base, modes, overrides=None, warnings=()):
     cfg.model.size = (int(w), int(h))
     t = cfg.tracking
     t.exit_confirm_mid_eff = t.exit_confirm_mid_sec or t.track_buffer_sec   # 0 = 保持時間に合わせる
-    for k in ("record_dir", "log_dir", "photo_dir"):
+    for k in ("record_dir", "log_dir"):
         setattr(cfg.paths, k, resolve_path(getattr(cfg.paths, k)))
     return cfg
 
@@ -313,8 +324,31 @@ def _atomic_write(path, text):
     os.replace(tmp, path)
 
 
+def _is_heading(line):
+    """テンプレのセクション見出しのコメント（# ── 録画 ───）"""
+    return line.startswith("# ──")
+
+
+def _pop_tail(lines, pred):
+    """lines の末尾から pred に合う行を取り除いて返す（順番はそのまま）"""
+    tail = []
+    while lines and pred(lines[-1]):
+        tail.insert(0, lines.pop())
+    return tail
+
+
+def _key_index(body, key):
+    for i, line in enumerate(body):
+        m = _KEY_RE.match(line)
+        if m and not line.lstrip().startswith("#") and m.group(2) == key:
+            return i
+    return None
+
+
 def render(text, base, modes):
-    """既存の config.toml の文字列 text を、base / modes の値に書き換えた文字列を返す"""
+    """既存の config.toml の文字列 text を、base / modes の値に書き換えた文字列を返す。
+    コメント・並びは残す。消えた項目はその説明のコメントごと消し、
+    足りない項目は説明のコメント付きでテンプレと同じ位置に足す。"""
     desired = {}                                   # テーブル名 → {key: value}
     for section in SECTIONS:
         desired[section] = base[section]
@@ -334,12 +368,18 @@ def render(text, base, modes):
             cur[1].append(line)
     blocks.append(cur)
 
-    out, seen = [], set()
+    chunks, seen = [], set()                       # [(テーブル名 or None, [行])]
     for table, lines in blocks:
         if table is None:                          # 先頭のコメント
-            out.extend(lines)
+            chunks.append((None, list(lines)))
             continue
         if table not in desired:                   # 未知のテーブル・消したモードは消す
+            if not table.startswith("modes.") and chunks:
+                prev = chunks[-1][1]               # その見出しのコメントも消す
+                kept = _pop_tail(prev, lambda l: _is_heading(l) or not l.strip())
+                prev += [l for l in kept if not _is_heading(l)]
+                # 消すブロックの末尾にある次のセクションの見出しは残す
+                prev += _pop_tail(list(lines), lambda l: _is_heading(l) or not l.strip())
             continue
         seen.add(table)
         want, done, body = desired[table], set(), []
@@ -348,20 +388,51 @@ def render(text, base, modes):
             if m and not line.lstrip().startswith("#"):
                 key = m.group(2)
                 if key not in want or key in done:
-                    continue                       # 未知キー・重複は消す
+                    _pop_tail(body, lambda l: l.lstrip().startswith("#") and not _is_heading(l))
+                    continue                       # 未知キー・重複は、すぐ上の説明ごと消す
                 _, comment = _split_comment(m.group(4))
                 body.append(f"{m.group(1)}{key}{m.group(3)}{toml_value(want[key])}{comment}")
                 done.add(key)
             else:
                 body.append(line)
-        # 不足キーはブロック末尾（後ろの空行の前）に足す
-        tail = []
-        while len(body) > 1 and body[-1].strip() == "":
-            tail.insert(0, body.pop())
-        body += [f"{k} = {toml_value(v)}" for k, v in want.items() if k not in done]
-        out += body + tail
+        # 不足キー: セクションの項目なら、テンプレの順で1つ前の項目の後ろに説明付きで足す
+        tail = _pop_tail(body, lambda l: _is_heading(l) or not l.strip())
+        prev_key = None
+        for k, v in want.items():
+            if k not in done:
+                f = FIELD_MAP.get((table, k))
+                add = ([schema_field_comment(f)] if f else []) + [f"{k} = {toml_value(v)}"]
+                i = _key_index(body, prev_key) if prev_key else None
+                pos = i + 1 if i is not None else len(body)
+                if i is None and f and prev_key is None:
+                    pos = 1                        # 先頭の項目ならヘッダの直後
+                body[pos:pos] = add
+            prev_key = k
+        chunks.append((table, body + tail))
 
-    # 無いテーブルを末尾に足す
+    # 無いセクションはテンプレの順の位置に、無いモードは末尾に足す
+    for section in SECTIONS:
+        if section in seen:
+            continue
+        kv = desired[section]
+        new = [schema_section_comment(section), f"[{section}]"]
+        for f in FIELDS:
+            if f.section == section:
+                new += [schema_field_comment(f), f"{f.key} = {toml_value(kv[f.key])}"]
+        later = set(SECTIONS[SECTIONS.index(section) + 1:])
+        at = next((i for i, (t, _) in enumerate(chunks)
+                   if t is not None and (t in later or t.startswith("modes."))), len(chunks))
+        if at > 0:
+            prev = chunks[at - 1][1]
+            moved = _pop_tail(prev, lambda l: _is_heading(l) or not l.strip())
+            if not moved or moved[0].strip():
+                moved.insert(0, "")
+            chunks.insert(at, (section, [""] + new + moved))
+        else:
+            chunks.insert(0, (section, new + [""]))
+        seen.add(section)
+
+    out = [l for _, lines in chunks for l in lines]
     prev = None
     for table, kv in desired.items():
         if table in seen:
